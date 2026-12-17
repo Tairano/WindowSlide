@@ -1,0 +1,23 @@
+# Generated builds and local development files
+/bin/
+/obj/
+/.vs/
+/.vscode/
+/.idea/
+*.exe
+*.dll
+*.pdb
+*.user
+*.suo
+*.lnk
+*.log
+*.bak
+*.tmp
+*.zip
+*.dmp
+*.local
+Preferences.ini
+.env
+.env.*
+Thumbs.db
+Desktop.ini
