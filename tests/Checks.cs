@@ -195,7 +195,7 @@ static partial class Checks
     }
     [STAThread] static int Main(string[] args){
         Win.SetProcessDpiAwarenessContext(new IntPtr(-4));Application.EnableVisualStyles();
-        try{Logic();PageLogic();DesktopLogic();if(Array.IndexOf(args,"--cache")>=0)CacheTest();if(Array.IndexOf(args,"--live")>=0){Live();PageLive();DesktopLive();}Console.WriteLine("Passed: "+ok);return 0;}
+        try{Logic();PageLogic();DesktopLogic();OverviewLogic();if(Array.IndexOf(args,"--overview")>=0)OverviewLive();if(Array.IndexOf(args,"--cache")>=0)CacheTest();if(Array.IndexOf(args,"--live")>=0){Live();PageLive();DesktopLive();}Console.WriteLine("Passed: "+ok);return 0;}
         catch(Exception e){Console.WriteLine("FAILED: "+e.Message);return 1;}
     }
 }

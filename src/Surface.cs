@@ -58,12 +58,23 @@ namespace WindowSlide
             if(handle==IntPtr.Zero)return false;
             Rectangle dest=mapped;dest.Offset(dx,0);
             var cropped=Rectangle.Intersect(Rectangle.Intersect(dest,view),new Rectangle(dx,0,pageWidth,view.Height));
-            if(cropped.Width<1 || cropped.Height<1)return Hide();
+            return Project(dest,cropped,cropped);
+        }
+        public bool Preview(Rectangle frame,Size area){
+            var clip=Rectangle.Intersect(mapped,new Rectangle(Point.Empty,area));
+            if(clip.Width<1 || clip.Height<1)return Hide();
+            double x=frame.Width/(double)area.Width,y=frame.Height/(double)area.Height;
+            var target=Rectangle.FromLTRB(frame.Left+(int)Math.Round(x*clip.Left),frame.Top+(int)Math.Round(y*clip.Top),
+                frame.Left+(int)Math.Round(x*clip.Right),frame.Top+(int)Math.Round(y*clip.Bottom));
+            return Project(mapped,clip,target);
+        }
+        bool Project(Rectangle dest,Rectangle cropped,Rectangle target){
+            if(target.Width<1 || target.Height<1)return Hide();
             int left=(int)Math.Round((cropped.Left-dest.Left)*(double)size.W/dest.Width);
             int top=(int)Math.Round((cropped.Top-dest.Top)*(double)size.H/dest.Height);
             int right=(int)Math.Round((cropped.Right-dest.Left)*(double)size.W/dest.Width);
             int bottom=(int)Math.Round((cropped.Bottom-dest.Top)*(double)size.H/dest.Height);
-            var props=new Win.ThumbProps{Flags=31,Destination=new Win.Rect(cropped),
+            var props=new Win.ThumbProps{Flags=31,Destination=new Win.Rect(target),
                 Source=new Win.Rect(Rectangle.FromLTRB(left,top,Math.Min(size.W,Math.Max(left+1,right)),Math.Min(size.H,Math.Max(top+1,bottom)))),
                 Alpha=255,Visible=1,ClientOnly=0};
             visible=true;
@@ -130,6 +141,9 @@ namespace WindowSlide
                 else {Dispose();return false;}
             }
             return layers.Count>0 || desktop;
+        }
+        public void Preview(Rectangle frame,Size area){
+            foreach(var layer in layers)layer.Preview(frame,area);
         }
         public bool Draw(int offset,Rectangle view)
         {

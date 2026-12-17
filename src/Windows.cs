@@ -187,7 +187,7 @@ namespace WindowSlide
             var fg=Win.GetForegroundWindow();
             return Origin==Shell && Shell!=IntPtr.Zero?Win.ShellFocus(fg,Shell):fg==Origin;
         }
-        public bool Collect(){
+        public bool Collect(bool allowSingle=false){
             IntPtr front=Win.GetForegroundWindow();
             IntPtr desktop=Win.GetShellWindow();
             if(!Win.IsWindowVisible(desktop))desktop=IntPtr.Zero;
@@ -226,7 +226,7 @@ namespace WindowSlide
                 if(!Stack.Contains(front))return false;
                 Stack.Remove(front);Stack.Insert(0,front);
             }
-            return Plan(front,Stack,bases,minimized,desktop,retained);
+            return Plan(front,Stack,bases,minimized,desktop,retained) || (allowSingle && Position>0);
         }
         internal bool Plan(IntPtr front,List<IntPtr> stack,HashSet<IntPtr> roots,List<IntPtr> minimized,IntPtr desktop,HashSet<IntPtr> retained=null){
             Shell=desktop;
@@ -249,15 +249,34 @@ namespace WindowSlide
             Origin=front;
             Windowed=front!=Shell && IsDesktopPage(front);
             Note(front);
-            Previous=Position>1?order[Position-2]:IntPtr.Zero;
-            Next=Position>0 && Position<Count?order[Position]:IntPtr.Zero;
             return Position>0 && Count>=2;
         }
         internal bool Arrange(IntPtr front,List<IntPtr> opened){
             return Plan(front,opened,new HashSet<IntPtr>(opened),new List<IntPtr>(),IntPtr.Zero);
         }
+        public IntPtr KeyAt(int index){return order[index];}
         public void Note(IntPtr foreground){
             Position=order.IndexOf(IsDesktopPage(foreground)?Shell:foreground)+1;
+            Previous=Position>1?order[Position-2]:IntPtr.Zero;
+            Next=Position>0 && Position<Count?order[Position]:IntPtr.Zero;
+        }
+        // A drag changes only the order used for navigation. Identify the
+        // current page by handle so it stays selected as its index moves.
+        public bool Reorder(IntPtr key,int index){
+            int from=order.IndexOf(key);
+            if(Position<1 || from<0 || from==index || key==Shell || index<(Shell==IntPtr.Zero?0:1) || index>=Count)return false;
+            var selected=order[Position-1];
+            order.RemoveAt(from);
+            order.Insert(index,key);
+            Note(selected);
+            return true;
+        }
+        // Direct selection can cross several pages in one transition.
+        public int RouteTo(IntPtr key){
+            int index=order.IndexOf(key);
+            if(index<0 || Position<1 || index==Position-1)return 0;
+            if(index<Position-1){Previous=key;return -1;}
+            Next=key;return 1;
         }
     }
 }

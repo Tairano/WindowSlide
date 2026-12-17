@@ -18,6 +18,7 @@ $names+='WindowedStarts','WindowedSwitches','Skipped','Elevated','EnteredAdmin',
 $names+='Position','PageCount','EdgeReturns','FocusRetries','FocusRecovered'
 $names+='WindowCount','PageMembers','AutoDesktop','PreviewHits','ExcludedMinimized'
 $names+='DesktopVisits','DesktopRestores','DesktopFailures','Parked','ProtectedCopy','PaintRetries','PaintTimeouts','CopyFailures','CachedPreviews','IdleCovers'
+$names+='OverviewKey','OverviewOpen','Overviews','Reorders','OverviewSwitches'
 $info=[ordered]@{Running=$true}
 if(!('WindowSlideReadOnly' -as [type])){
 Add-Type -TypeDefinition @'
@@ -45,7 +46,7 @@ if($null -ne $data -and $data[0] -lt 170){
     $names[32]='RestoredStacks'
     $names[33]='StackFailures'
     $names=$names[0..42]
-}
+}elseif($null -ne $data -and $data[0] -lt 180){$names=$names[0..44]}
 for($i=0;$i -lt $names.Count;$i++){
     $value=if($null -ne $data){$data[$i]}else{[WindowSlideHealth]::Value($h,$i)}
     if($value -lt 0){$info['StatusAvailable']=$false;break}

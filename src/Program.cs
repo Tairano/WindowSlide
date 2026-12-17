@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("WindowSlide")]
 [assembly: System.Reflection.AssemblyDescription("Three-finger, touch-controlled window switching")]
-[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.8.0.0")]
 [assembly: System.Reflection.AssemblyProduct("WindowSlide")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 namespace WindowSlide
@@ -17,7 +17,11 @@ namespace WindowSlide
     {
         internal const string Caption="WindowSlide.Local.ThreeFinger.1";
         const int StatusMessage=0x8000+224, StopMessage=0x8000+225, InfoMessage=0x8000+226;
-        const int LeftKey=3114,RightKey=3115;
+        const int LeftKey=3114,RightKey=3115,OverviewKey=3120;
+        const int OverviewMessage=0x8000+227;
+        static readonly string[] ShortcutLabels={"仅托盘菜单","Ctrl + ↑","Page Up（部分键盘的 Fn + ↑）","Ctrl + Alt + ↑"};
+        readonly ToolStripMenuItem[] shortcutItems=new ToolStripMenuItem[ShortcutLabels.Length];
+        int shortcut;
         const int Hotkey=0x0312;
         readonly Touchpad pad=new Touchpad();
         readonly Controller controller;
@@ -58,7 +62,33 @@ namespace WindowSlide
             var title=new ToolStripMenuItem(Win.Elevated?"WindowSlide   ·   管理员模式":"WindowSlide   ·   普通模式"){Enabled=false};
             menu.Items.Add(title);
             var on=new ToolStripMenuItem("启用跟手切换"){Checked=true,CheckOnClick=true};
-            on.Click+=delegate{controller.CancelNow();controller.Enabled=on.Checked;RefreshTitle();};menu.Items.Add(on);
+            menu.Items.Add(on);
+            var showOverview=menu.Items.Add("页面总览",null,delegate{Win.PostMessage(Handle,OverviewMessage,IntPtr.Zero,IntPtr.Zero);});
+            var shortcuts=new ToolStripMenuItem("总览快捷键");
+            for(int i=0;i<ShortcutLabels.Length;i++){
+                int value=i;
+                var item=new ToolStripMenuItem(ShortcutLabels[i]);
+                item.Click+=delegate{SaveShortcut(value);};
+                shortcuts.DropDownItems.Add(item);shortcutItems[i]=item;
+            }
+            shortcuts.DropDownItems[2].ToolTipText="启用后，独立的 Page Up 键也会打开总览。";
+            shortcuts.DropDownItems.Add(new ToolStripSeparator());
+            shortcuts.DropDownItems.Add("识别 Fn + ↑…",null,delegate{
+                int prior=shortcut;
+                SelectShortcut(0);
+                try{
+                    using(var dialog=new OverviewShortcut())
+                        if(dialog.ShowDialog()==DialogResult.OK)SaveShortcut(dialog.Choice);
+                }finally{if(shortcut==0)SelectShortcut(prior);}
+            });
+            menu.Items.Add(shortcuts);
+            if(!SelectShortcut(Mode.Read("OverviewKey",1)))SelectShortcut(0);
+            on.Click+=delegate{
+                controller.CancelNow();controller.Enabled=on.Checked;
+                showOverview.Enabled=shortcuts.Enabled=on.Checked;
+                if(!SelectShortcut(on.Checked?Mode.Read("OverviewKey",1):0))SelectShortcut(0);
+                RefreshTitle();
+            };
             var rev=new ToolStripMenuItem("反转左右方向"){Checked=controller.Invert,CheckOnClick=true};
             rev.Click+=delegate{controller.CancelNow();controller.Invert=rev.Checked;SavePrefs();};menu.Items.Add(rev);
             var distance=new ToolStripMenuItem("滑动距离");
@@ -111,6 +141,22 @@ namespace WindowSlide
             tray.DoubleClick+=delegate{ShowInfo();};
             RefreshTitle();
         }
+        void SaveShortcut(int value){
+            if(!SelectShortcut(value))MessageBox.Show("快捷键已被占用，保留原有设置。","WindowSlide");
+            else if(!Mode.Save("OverviewKey",value))MessageBox.Show("快捷键已生效，但未能保存。","WindowSlide");
+            counters.Update(metric);
+        }
+        bool SelectShortcut(int value){
+            if(value<0 || value>=shortcutItems.Length)return false;
+            if(value!=shortcut){
+                uint mods=value==2?0u:value==3?3u:2u;
+                if(value!=0 && !Win.RegisterHotKey(Handle,OverviewKey+value,0x4000|mods,value==2?0x21u:0x26u))return false;
+                if(shortcut!=0)Win.UnregisterHotKey(Handle,OverviewKey+shortcut);
+                shortcut=value;
+            }
+            for(int i=0;i<shortcutItems.Length;i++)shortcutItems[i].Checked=i==shortcut;
+            return true;
+        }
         void RefreshTitle(){
             if(metric!=null)counters.Update(metric);
             if(tray!=null)tray.Text="WindowSlide  ·  "+(Win.Elevated?"管理员  ·  ":"普通  ·  ")
@@ -131,6 +177,7 @@ namespace WindowSlide
         void ShowInfo(){
             MessageBox.Show("三指左右翻页。大窗独占一页，小窗只在最左侧桌面。\n停住可预览，往回拖或按 Esc 取消。到达两端时轻微回弹。\n\n"
                 +"触摸板数量  "+pad.Count+"     三指采样  "+pad.Metric(5)
+                +"\n页面总览  "+ShortcutLabels[shortcut]+"     已排序  "+controller.Reorders
                 +"\n最近页码  "+controller.Position+" / "+controller.PageCount+"     到边回弹  "+controller.EdgeReturns
                 +"\n参与窗口  "+controller.WindowCount+"     本页窗口  "+controller.Members
                 +"\n小窗返回桌面  "+controller.AutoDesktop+"     复用预览  "+controller.PreviewHits
@@ -146,7 +193,7 @@ namespace WindowSlide
         }
         int Query(int i){
             switch(i){
-                case 0:return 170;case 1:return pad.Count;case 6:return controller.Started;case 7:return controller.Committed;
+                case 0:return 180;case 1:return pad.Count;case 6:return controller.Started;case 7:return controller.Committed;
                 case 8:return controller.Cancelled;case 10:return controller.ActivationFailed;case 11:return controller.Fallbacks;
                 case 12:return controller.Busy?1:0;case 13:return controller.Faults;case 14:return controller.Rejected;
                 case 15:return controller.Empty;case 16:return controller.Reversals;case 17:return (leftRegistered?1:0)+(rightRegistered?1:0);
@@ -165,6 +212,8 @@ namespace WindowSlide
                 case 40:return controller.PaintRetries;case 41:return controller.PaintTimeouts;
                 case 42:return controller.CopyFailures;
                 case 43:return controller.CachedPreviews;case 44:return controller.IdleCovers;
+                case 45:return shortcut;case 46:return controller.OverviewOpen?1:0;
+                case 47:return controller.Overviews;case 48:return controller.Reorders;case 49:return controller.OverviewSwitches;
                 default:return pad.Metric(i);
             }
         }
@@ -177,16 +226,18 @@ namespace WindowSlide
                     else if(m.Msg==StatusMessage){m.Result=new IntPtr(Query(m.WParam.ToInt32()));return;}
                     else if(m.Msg==StopMessage){Application.ExitThread();return;}
                     else if(m.Msg==InfoMessage){ShowInfo();return;}
+                    else if(m.Msg==OverviewMessage){controller.ToggleOverview(true);return;}
                     else if(m.Msg==Hotkey){
                         int id=m.WParam.ToInt32();
                         if(id==Controller.CancelKey)controller.CancelNow();
+                        else if(shortcut!=0 && id==OverviewKey+shortcut)controller.ToggleOverview();
                         else if(id==LeftKey || id==RightKey)controller.Discrete(id==LeftKey?1:-1);
                         return;
                     }
                 }
             }catch(Exception){if(controller!=null){controller.Faults++;controller.CancelNow();}}
             finally{
-                if(!closed && metric!=null && (m.Msg==Touchpad.InputMessage || m.Msg==Controller.TickMessage || m.Msg==Hotkey))
+                if(!closed && metric!=null && (m.Msg==Touchpad.InputMessage || m.Msg==Controller.TickMessage || m.Msg==OverviewMessage || m.Msg==Hotkey))
                     counters.Update(metric);
             }
             base.WndProc(ref m);
@@ -196,6 +247,7 @@ namespace WindowSlide
             foreground.Dispose();controller.Dispose();counters.Dispose();
             Touchpad.Register(IntPtr.Zero);
             Win.UnregisterHotKey(Handle,LeftKey);Win.UnregisterHotKey(Handle,RightKey);
+            if(shortcut!=0)Win.UnregisterHotKey(Handle,OverviewKey+shortcut);
             tray.Visible=false;tray.Dispose();icon.Dispose();menu.Dispose();pad.Dispose();DestroyHandle();
         }
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);

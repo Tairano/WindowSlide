@@ -10,7 +10,7 @@ try {
         & $compiler /nologo /target:winexe /optimize+ /codepage:65001 /platform:x64 /win32icon:WindowSlide.ico /out:bin\WindowSlide.exe src\*.cs
         if($LASTEXITCODE -ne 0){throw 'WindowSlide build failed'}
     }
-    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\Checks.exe tests\Checks.cs tests\PageChecks.cs tests\DesktopChecks.cs src\Touchpad.cs src\Windows.cs src\DesktopPage.cs src\Transfer.cs src\Surface.cs src\Gesture.cs
+    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\Checks.exe tests\Checks.cs tests\PageChecks.cs tests\DesktopChecks.cs tests\OverviewChecks.cs src\Overview.cs src\OverviewShortcut.cs src\Touchpad.cs src\Windows.cs src\DesktopPage.cs src\Transfer.cs src\Surface.cs src\Gesture.cs
     if($LASTEXITCODE -ne 0){throw 'Test build failed'}
     & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\Probe.exe tests\Probe.cs src\Touchpad.cs
     if($LASTEXITCODE -ne 0){throw 'Probe build failed'}

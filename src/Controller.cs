@@ -21,7 +21,7 @@ namespace WindowSlide
         public int PreviewHits{get{return surface.PreviewHits;}}
         public int CachedPreviews{get{return surface.CachedPreviews;}}
         public int IdleCovers;
-        public Action Settled{set{surface.Settled=value;}}
+        public Action Settled{get{return surface.Settled;}set{surface.Settled=value;}}
         public void Prime(){if(!Busy)order.Collect();}
         public int DesktopVisits{get{return order.Desktop.Visits;}}
         public int DesktopRestores{get{return order.Desktop.Restores;}}
@@ -40,7 +40,10 @@ namespace WindowSlide
         public int Reversals {get{return gesture.Reversals;}}
         public int WindowedStarts,WindowedSwitches,EnteredAdmin,ExitedAdmin;
         public int Skipped {get{return order.Skipped;}}
-        public bool Busy{get{return live || easing;}}
+        Overview overview;
+        public int Overviews,Reorders,OverviewSwitches;
+        public bool OverviewOpen{get{return overview!=null;}}
+        public bool Busy{get{return live || easing || OverviewOpen;}}
         bool enabled=true;
         public bool Enabled{
             get{return enabled;}
@@ -57,12 +60,50 @@ namespace WindowSlide
             gesture.Start=Begin;gesture.Move=Move;gesture.Finish=Finish;
             guard.Tick+=delegate{
                 if(!Busy){guard.Stop();return;}
-                if(!StillValid())CancelNow();
+                if(OverviewOpen){
+                    if(!order.HasFocus() || !Win.IsWindowVisible(order.Origin)
+                        || !Screen.FromHandle(overview.Handle).Bounds.Contains(order.Area))CancelNow();
+                }else if(!StillValid())CancelNow();
             };
+        }
+        public void ToggleOverview(bool fromTray=false){
+            if(OverviewOpen){CancelNow();return;}
+            if(!Enabled || Busy)return;
+            if(!order.Collect(true)){
+                // The notification menu may still be foreground when it closes.
+                // Return only to the most recent eligible window on explicit request.
+                var last=order.Origin;
+                if(!fromTray || !Win.IsWindowVisible(last) || Win.IsIconic(last)
+                    || (last!=order.Shell && (!Win.IsApp(last,false) || !Win.CanSwitchTo(last))))return;
+                Win.SetForegroundWindow(last);Win.DwmFlush();
+                if(!order.Collect(true))return;
+            }
+            surface.End();
+            overview=new Overview(order,ChoosePage,delegate{Reorders++;if(Settled!=null)Settled();});
+            esc=Win.RegisterHotKey(owner,CancelKey,0x4000,27);
+            overview.Open();guard.Start();Overviews++;
+        }
+        void CloseOverview(){
+            if(overview==null)return;
+            var previous=overview;overview=null;
+            previous.Dispose();guard.Stop();
+            if(esc){Win.UnregisterHotKey(owner,CancelKey);esc=false;}
+        }
+        void ChoosePage(IntPtr key){
+            CloseOverview();
+            try{
+                if(key==IntPtr.Zero || !order.HasFocus() || !order.Collect())return;
+                int direction=order.RouteTo(key);
+                if(direction==0 || !StartSlide(direction))return;
+                OverviewSwitches++;
+                current=direction*.003;Finish(true,0);
+            }catch(Exception){Faults++;CancelNow();}
+            finally{if(Settled!=null)Settled();}
         }
         // A taskbar click or Alt+Tab can raise an ordinary app above a full
         // window. Keep focus on the app and uncover its one real desktop.
         public void ForegroundChanged(IntPtr front){
+            if(OverviewOpen && !order.HasFocus())CloseOverview();
             if(!Enabled || Busy || front!=Win.GetForegroundWindow() || Win.IsIconic(front)
                 || Win.Topmost(front) || !Win.IsApp(front,false) || !Win.CanSwitchTo(front))return;
             if(Win.ClassOf(front)=="#32770" || !order.Collect() || !order.Windowed
@@ -85,7 +126,7 @@ namespace WindowSlide
         {
             if(!Enabled)return;
             if(f.Count>=3)lastThree=f.Timestamp;
-            if(easing){if(f.Count==0)dropPending=false;else dropPending=true;return;}
+            if(easing || OverviewOpen){dropPending=f.Count!=0;return;}
             if(dropPending){if(f.Count==0)dropPending=false;return;}
             if(Invert)f.X=1-f.X;
             gesture.Consume(f);
@@ -93,6 +134,9 @@ namespace WindowSlide
         bool Begin(int direction){
             if(Busy || !Enabled)return false;
             if(!order.Collect()){Empty++;return false;}
+            return StartSlide(direction);
+        }
+        bool StartSlide(int direction){
             if(!surface.Prepare(order,direction)){Rejected++;return false;}
             current=0;live=true;
             if(order.Windowed)WindowedStarts++;
@@ -190,6 +234,7 @@ namespace WindowSlide
             current=0;returningEdge=false;
         }
         public void CancelNow(bool resetDevice=false){
+            CloseOverview();
             if(Busy)Cancelled++;
             bool wait=gesture.Tracking && !resetDevice;
             CleanUp();gesture.Abort(wait);dropPending=false;
