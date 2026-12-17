@@ -34,10 +34,13 @@ class Inspect {
         Console.WriteLine("{0} {1} {2} dpi {3}, W{4} D{5} texture {6}, standard={7}, administrator={8}",h,name,Win.IsIconic(h)?"min":Win.IsZoomed(h)?"max":"normal",Win.GetDpiForWindow(h),r.AsRect(),Win.Bounds(h),size,Win.Allowed(target,false),Win.Allowed(target,true));
         return true;
     },IntPtr.Zero);
-    if(z.Contains(front)){
-        z.Remove(front);z.Insert(0,front);
+    var desktop=Win.GetShellWindow();
+    names[desktop]="Desktop";
+    if(Win.ShellFocus(front,desktop))front=desktop;
+    if(z.Contains(front) || front==desktop){
+        if(front!=desktop){z.Remove(front);z.Insert(0,front);}
         var plan=new WindowOrder{Area=area};
-        plan.Group(front,z,roots,minimized);
+        plan.Plan(front,z,roots,minimized,desktop);
         Console.WriteLine("Fresh "+(admin?"administrator":"standard")+" layout, "+plan.Windows+" windows, "+plan.Count+" pages");
         for(int pos=1;pos<=plan.Count;pos++){
             var group=new List<string>();

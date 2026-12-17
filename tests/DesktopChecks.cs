@@ -1,0 +1,89 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using WindowSlide;
+
+static partial class Checks
+{
+    static void DesktopLogic(){
+        var desktop=new IntPtr(100);var newer=new IntPtr(101);
+        var a=new IntPtr(102);var b=new IntPtr(103);var q=new IntPtr(104);var x=new IntPtr(105);
+        var empty=ListOf();var none=new HashSet<IntPtr>();
+        var one=new HashSet<IntPtr>{a};var two=new HashSet<IntPtr>{a,b};
+        var o=new WindowOrder();
+        Verify(o.Plan(a,ListOf(a),one,empty,desktop) && o.Position==2 && o.Count==2 && o.Previous==desktop && o.Next==IntPtr.Zero,"single application can reach the empty desktop");
+        Verify(o.Windows==1 && o.Members==1 && o.FullScreenPages==1 && Same(o.PageAt(1),desktop),"Explorer is a page but never an application window");
+        o.Note(desktop);
+        Verify(o.Position==1 && o.Members==0 && o.IsDesktopPage(desktop) && !o.IsBase(desktop),"bare desktop has no app members");
+        Verify(o.Plan(desktop,empty,none,ListOf(a),desktop) && o.Position==1 && o.Previous==IntPtr.Zero && o.Next==a,"desktop with no foreground application has a way back");
+        Verify(o.Plan(a,ListOf(a,b),two,empty,desktop) && o.Previous==desktop && o.Next==b && o.Count==3,"a new full size page is added at the right");
+        Verify(o.Plan(b,ListOf(b,a),two,empty,desktop) && o.Previous==a && o.Next==IntPtr.Zero && o.Position==3,"right edge is stable when the foreground changes");
+        Verify(o.Plan(a,ListOf(a,q,x,b),two,empty,desktop) && o.Count==3 && Same(o.Layers(o.Next),q,x,b),"a stack keeps its own full-size background");
+        Verify(o.Plan(q,ListOf(q,x,b,a),two,empty,desktop) && o.Position==3 && o.Members==3 && o.Previous==a,"small windows on an app page have no extra stops");
+        Verify(o.Plan(a,ListOf(a),one,empty,newer) && o.Previous==newer && o.Count==2 && !o.Known(desktop),"Explorer restart replaces the desktop handle");
+        Verify(!o.Plan(newer,empty,none,empty,newer) && o.Count==1 && o.Members==0 && o.Windows==0,"empty desktop with no application has no spurious neighbor");
+        var grouped=new WindowOrder();
+        Verify(grouped.Plan(a,ListOf(a,q,x),one,empty,desktop) && grouped.Count==2 && grouped.Previous==desktop && grouped.Next==IntPtr.Zero && Same(grouped.Layers(grouped.Previous),q,x,desktop),"ordinary windows behind the last large window belong to the desktop");
+        grouped.Note(q);
+        Verify(grouped.Position==1 && grouped.Members==2 && grouped.Windows==3 && grouped.IsDesktopPage(q),"desktop member count excludes Explorer");
+        Verify(grouped.Plan(q,ListOf(q,x),none,ListOf(a),desktop) && grouped.Position==1 && grouped.Next==a && grouped.Previous==IntPtr.Zero,"one swipe leaves all desktop windows together");
+        Verify(grouped.Plan(x,ListOf(x,q),none,ListOf(a),desktop) && grouped.Next==a && Same(grouped.Layers(x),x,q,desktop),"changing focus on the desktop keeps one page");
+        Verify(grouped.Plan(desktop,ListOf(x,q),none,ListOf(a),desktop) && grouped.Next==a && grouped.Members==2 && Same(grouped.Layers(desktop),x,q,desktop),"clicking a desktop icon still permits the return swipe");
+        Verify(!grouped.Plan(x,ListOf(x,q),none,empty,desktop) && grouped.Count==1 && grouped.Members==2,"a desktop with only floating windows has no extra empty stop");
+        var floating=new WindowOrder();
+        Verify(floating.Plan(q,ListOf(q,a,x),one,empty,desktop) && floating.Previous==desktop && Same(floating.Layers(q),q,a) && Same(floating.Layers(desktop),q,x,desktop),"a floating window on top of a full window remains visible on the desktop");
+        Verify(floating.Windows==3 && !floating.IsBase(q) && floating.IsBase(a) && !floating.IsBase(x),"only the full background can be minimized");
+        floating.Note(desktop);
+        Verify(floating.Position==1 && floating.Members==2,"desktop shows both floating windows without extra stops");
+        Verify(o.Plan(a,ListOf(a,b),two,empty,IntPtr.Zero) && o.Count==2 && o.Windows==2 && o.Previous==IntPtr.Zero,"missing Explorer falls back to application pages");
+    }
+
+    [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(Point p);
+    static void DesktopLive(){
+        var shell=Win.GetShellWindow();
+        Verify(shell!=IntPtr.Zero && Win.IsWindowVisible(shell) && Win.ShellFocus(shell,shell),"Explorer desktop is available");
+        var area=Screen.PrimaryScreen.WorkingArea;
+        var r=new Rectangle(area.X+38,area.Y+38,Math.Min(area.Width-76,880),Math.Min(area.Height-76,460));
+        var color=Color.FromArgb(48,142,126);
+        using(var restored=Card(r,color,"WindowSlide / Restore"))
+        using(var a=Card(r,Color.FromArgb(40,72,106),"WindowSlide / Desktop preview"))
+        using(var surface=new Surface()){
+            a.Activate();Wait();
+            var o=new WindowOrder{AllowSelf=true,Area=r};
+            o.Stack.Add(a.Handle);
+            Verify(o.Plan(a.Handle,o.Stack,new HashSet<IntPtr>{a.Handle},ListOf(),shell) && o.HasFocus(),"an isolated test card has an empty desktop target");
+            Verify(surface.Prepare(o,-1) && surface.MoveTo(-.5) && surface.Target==shell,"desktop preview follows halfway");
+            Wait();
+            Verify(surface.MoveTo(0) && o.Desktop.Count==0 && !Win.IsIconic(a.Handle),"reversal never minimizes the test window");
+            surface.End();Wait();
+            Verify(!surface.Visible && o.HasFocus() && a.Bounds==r && !Win.Topmost(a.Handle),"preview leaves the test card in place");
+            var center=new Point(r.X+r.Width/2,r.Y+r.Height/2);
+            Verify(surface.Prepare(o,-1) && surface.MoveTo(-1) && surface.LastOffset>0,"desktop enters from the left as the card moves right");
+            Wait(2);
+            Verify(surface.Visible && WindowFromPoint(center)==a.Handle,"preview remains click-through on the test card");
+            surface.Settle();Wait(2);
+            Verify(surface.Visible && WindowFromPoint(center)==a.Handle,"final live frame passes pointer input directly to the real window");
+            Verify(surface.Prepare(o,-1) && surface.MoveTo(-.4) && surface.LastOffset>0,"a rapid new swipe can interrupt the final frame");
+            Wait(2);
+            Verify(WindowFromPoint(center)==a.Handle,"new swipe also passes through pointer input");
+            surface.MoveTo(-1);surface.Settle();
+            var timer=System.Diagnostics.Stopwatch.StartNew();
+            while(surface.Visible && timer.ElapsedMilliseconds<950)Wait(1);
+            Verify(!surface.Visible && o.HasFocus() && !Win.IsIconic(a.Handle),"temporary cover ends without changing application state");
+
+            var duo=new WindowOrder{Area=r,AllowSelf=true};
+            duo.Arrange(a.Handle,ListOf(a.Handle,restored.Handle));
+            Verify(surface.Prepare(duo,1) && surface.MoveTo(1),"compose a final frame before native restore");
+            Wait(3);
+            Verify(surface.HoldFinalFrame(),"keep the last composited frame over native restore");
+            restored.BackColor=Color.White;restored.Update();surface.Settle();Wait(3);
+            Verify(Colors(r,color,color),"a deliberately white application repaint does not flash through");
+            surface.End();
+            Verify(surface.Prepare(duo,1) && surface.MoveTo(1),"the next preview uses live thumbnails");
+            Wait(3);
+            Verify(Colors(r,Color.White,Color.White),"the old frame is released on the next swipe");
+        }
+    }
+}

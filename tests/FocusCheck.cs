@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
@@ -54,6 +55,8 @@ static class CrossWindowTest
         var bounds=new Rectangle(r.X+(left?2:4)*r.Width/10,r.Y+(left?2:3)*r.Height/10,4*r.Width/10,5*r.Height/10);
         using(var form=Card(name,bounds,left?Color.FromArgb(99,42,110):Color.FromArgb(36,99,110)))
         using(var timer=new System.Windows.Forms.Timer{Interval=9000}){
+            if(name=="Base"){form.FormBorderStyle=FormBorderStyle.Sizable;form.WindowState=FormWindowState.Maximized;}
+            if(name=="Min")form.WindowState=FormWindowState.Minimized;
             timer.Tick+=delegate{Application.ExitThread();};timer.Start();
             form.FormClosed+=delegate{Application.ExitThread();};
             Console.WriteLine(form.Handle.ToInt64());Console.Out.Flush();Application.Run();
@@ -74,12 +77,52 @@ static class CrossWindowTest
             app.WaitForExit(650);app.Dispose();
         }
     }
+    static void DesktopTest(Rectangle r){
+        using(var x=new Child("X"))
+        using(var b=new Child("Base"))
+        using(var q=new Child("Q"))
+        using(var m=new Child("Min"))
+        using(var handoff=new Transfer()){
+            Wait(120);
+            var fg=Win.GetForegroundWindow();
+            Require(fg==q.Handle || handoff.Commit(fg,q.Handle),"Test foreground not available");
+            var shell=Win.GetShellWindow();
+            var order=new WindowOrder{Area=r};
+            var roots=new HashSet<IntPtr>{b.Handle};
+            var empty=new List<IntPtr>();
+            var qBounds=Win.Bounds(q.Handle);var xBounds=Win.Bounds(x.Handle);
+            Require(Win.IsIconic(m.Handle) && Win.IsZoomed(b.Handle),"Unexpected initial window state");
+            for(int pass=0;pass<2;pass++){
+                order.Stack.Clear();order.Stack.AddRange(new[]{q.Handle,b.Handle,x.Handle});
+                Require(order.Plan(q.Handle,order.Stack,roots,empty,shell) && order.Previous==shell,"No desktop stop");
+                Require(order.Desktop.Enter(order,handoff,order.Previous),"Could not enter desktop");
+                Wait(45);
+                Require(order.Desktop.Count==1 && Win.IsIconic(b.Handle) && Win.IsIconic(m.Handle),"Minimized the wrong windows");
+                Require(!Win.IsIconic(q.Handle) && !Win.IsIconic(x.Handle) && Win.GetForegroundWindow()==q.Handle,"Lost a desktop window");
+                order.Stack.Clear();order.Stack.AddRange(new[]{q.Handle,x.Handle});
+                Require(order.Plan(q.Handle,order.Stack,new HashSet<IntPtr>(),empty,shell,roots) && order.Position==1 &&
+                    order.Members==2 && order.Next==b.Handle && order.Previous==IntPtr.Zero,"Lost the reverse path");
+                var next=order.Layers(order.Next);
+                Require(next.Count==2 && next[0]==q.Handle && next[1]==b.Handle,"Application group was split");
+                Require(order.Desktop.Restore(null),"Restoring the background failed");
+                Wait(55);
+                Require(Win.IsZoomed(b.Handle) && !Win.IsIconic(b.Handle) && Win.IsIconic(m.Handle),"Incorrect post-restore state");
+                fg=Win.GetForegroundWindow();
+                Require(fg==q.Handle || (fg==b.Handle && handoff.Commit(fg,q.Handle)),"Could not return to the first card");
+                Require(Stacking.Restore(order,next),"Restored window order incorrect");
+                Require(qBounds==Win.Bounds(q.Handle) && xBounds==Win.Bounds(x.Handle),"Small window changed dimensions");
+                Console.WriteLine("Desktop round trip "+(pass+1)+" preserved both floating windows, maximization and prior minimization");
+            }
+            Require(order.Desktop.Count==0 && order.Desktop.Visits==2 && order.Desktop.Restores==2 && order.Desktop.Failures==0,"Unexpected desktop counters");
+        }
+    }
     [STAThread] static int Main(string[] args){
         Win.SetProcessDpiAwarenessContext(new IntPtr(-4));
         var r=Screen.PrimaryScreen.WorkingArea;
-        if(args.Length==2 && args[0]=="--card" && (args[1]=="X" || args[1]=="Q"))return SmallWindow(args[1],r);
+        if(args.Length==2 && args[0]=="--card" && (args[1]=="X" || args[1]=="Q" || args[1]=="Base" || args[1]=="Min"))return SmallWindow(args[1],r);
         bool standalone=Array.IndexOf(args,"--standalone")>=0;
         try{
+            if(Array.IndexOf(args,"--desktop")>=0){DesktopTest(r);return 0;}
             if(!standalone)Status();
             using(var b=Card("B",r,Color.FromArgb(31,51,90)))
             using(var x=new Child("X"))
@@ -88,9 +131,18 @@ static class CrossWindowTest
             using(var handoff=new Transfer()){
                 a.Activate();Wait(120);
                 var active=Win.GetForegroundWindow();
-                if(active==b.Handle || active==q.Handle || active==x.Handle){
+                if(active!=a.Handle){
                     Require(handoff.Commit(active,a.Handle),"Could not select the first test card");Wait(60);
                 }
+                // Give the four test windows a contiguous Z order even when
+                // the foreground policy kept a real application in front of B.
+                Require(Win.GetForegroundWindow()==a.Handle,"Test lost focus during setup");
+                IntPtr above=a.Handle;
+                foreach(IntPtr sibling in new[]{q.Handle,x.Handle,b.Handle}){
+                    Require(Win.SetWindowPos(sibling,above,0,0,0,0,0x213),"Cannot prepare test stack");
+                    above=sibling;
+                }
+                Wait(65);
                 var snapshot=new WindowOrder{AllowSelf=true};
                 Require(snapshot.Collect() && snapshot.Origin==a.Handle,"Test card no longer foreground ("+Win.ClassOf(Win.GetForegroundWindow())+")");
                 var page=snapshot.Layers(snapshot.Next);

@@ -95,6 +95,11 @@ static partial class Checks
             var set=new WindowOrder{Area=r,Origin=main.Handle,Next=other.Handle,Previous=other.Handle};
             set.Stack.Add(main.Handle);set.Stack.Add(other.Handle);
             main.Activate();Wait(5);
+            if(Win.GetForegroundWindow()!=main.Handle){
+                using(var handoff=new Transfer())
+                    Verify(handoff.Commit(Win.GetForegroundWindow(),main.Handle),"acquire focus for interactive test cards");
+                Wait(2);
+            }
             Verify(v.Prepare(set,1),"DWM live surfaces registered");
             Verify(v.MoveTo(.5),"drag to 50 percent");Wait(5);
             Verify(Colors(r,a,b),"leftward split has A on left B on right");
@@ -148,7 +153,7 @@ static partial class Checks
     }
     [STAThread] static int Main(string[] args){
         Win.SetProcessDpiAwarenessContext(new IntPtr(-4));Application.EnableVisualStyles();
-        try{Logic();PageLogic();if(Array.IndexOf(args,"--live")>=0){Live();PageLive();}Console.WriteLine("Passed: "+ok);return 0;}
+        try{Logic();PageLogic();DesktopLogic();if(Array.IndexOf(args,"--live")>=0){Live();PageLive();DesktopLive();}Console.WriteLine("Passed: "+ok);return 0;}
         catch(Exception e){Console.WriteLine("FAILED: "+e.Message);return 1;}
     }
 }

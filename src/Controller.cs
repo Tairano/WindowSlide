@@ -19,6 +19,10 @@ namespace WindowSlide
         public int ExcludedMinimized{get{return order.ExcludedMinimized;}}
         public int RestoredStacks,StackFailures;
         public void Prime(){if(!Busy)order.Collect();}
+        public int DesktopVisits{get{return order.Desktop.Visits;}}
+        public int DesktopRestores{get{return order.Desktop.Restores;}}
+        public int DesktopFailures{get{return order.Desktop.Failures;}}
+        public int Parked{get{return order.Desktop.Count;}}
         public int EdgeReturns;
         readonly Timer guard=new Timer{Interval=180};
         readonly IntPtr owner;
@@ -30,7 +34,11 @@ namespace WindowSlide
         public int WindowedStarts,WindowedSwitches,EnteredAdmin,ExitedAdmin;
         public int Skipped {get{return order.Skipped;}}
         public bool Busy{get{return live || easing;}}
-        public bool Enabled=true;
+        bool enabled=true;
+        public bool Enabled{
+            get{return enabled;}
+            set{enabled=value;if(!enabled)order.Desktop.Restore(null);}
+        }
         public double Travel {get{return gesture.Travel;}set{gesture.Travel=value;}}
         public bool Invert;
         bool live,easing,esc,dropPending,finishing,returningEdge;
@@ -46,9 +54,9 @@ namespace WindowSlide
             };
         }
         bool StillValid(){
-            return Win.GetForegroundWindow()==order.Origin && Win.IsWindowVisible(order.Origin)
+            return order.HasFocus() && Win.IsWindowVisible(order.Origin)
                 && !Win.IsIconic(order.Origin) && (surface.AtEdge || Win.IsWindow(surface.Target))
-                && (order.Area==Screen.FromHandle(order.Origin).WorkingArea || order.Area==Screen.FromHandle(order.Origin).Bounds);
+                && (order.Origin==order.Shell || order.Area==Screen.FromHandle(order.Origin).WorkingArea || order.Area==Screen.FromHandle(order.Origin).Bounds);
         }
         public void Input(Touchpad.Frame f)
         {
@@ -113,39 +121,56 @@ namespace WindowSlide
         void Complete(){
             if(finishing)return;
             finishing=true;
+            bool coverMotion=false;
             try{
                 if(!StillValid() || goal==0){Cancelled++;return;}
                 var next=surface.Target;
                 var page=order.Layers(next);
-                if(!Stacking.Ready(page)){Cancelled++;return;}
+                var focus=page[0];
+                bool toDesktop=order.IsDesktopPage(next);
                 if(!surface.MoveTo(goal)){Rejected++;return;}
                 Win.DwmFlush();
-                // Keep the preview in place until Windows confirms the handoff.
-                bool switched=transfer.Commit(order.Origin,next);
+                // Nothing has changed on the desktop until this point. Do all
+                // native window transitions behind the fully drawn final frame.
+                bool switched;
+                bool restoring=order.Desktop.Count>0 || Win.IsIconic(next);
+                if(toDesktop){
+                    switched=order.Desktop.Enter(order,transfer,next);
+                }else{
+                    if(!order.HasFocus()){Cancelled++;return;}
+                    if(restoring)surface.HoldFinalFrame();
+                    if(order.Desktop.Count>0)order.Desktop.Restore(order.Monitor);
+                    if(!Stacking.Ready(page)){Cancelled++;return;}
+                    IntPtr currentFront=Win.GetForegroundWindow();
+                    switched=currentFront==focus || ((order.HasFocus() || order.WasParked(currentFront))
+                        && transfer.Commit(currentFront,focus));
+                }
                 if(switched){
-                    if(page.Count>1){
+                    if(!toDesktop && page.Count>1){
                         if(Stacking.Restore(order,page))RestoredStacks++;
                         else StackFailures++;
                     }
+                    coverMotion=toDesktop || restoring;
                     Committed++;
                     if(order.Windowed)WindowedSwitches++;
                     if(order.ElevatedOrigin)ExitedAdmin++;
-                    if(Win.Elevated && Win.WindowElevation(next)==1)EnteredAdmin++;
+                    if(Win.Elevated && Win.WindowElevation(focus)==1)EnteredAdmin++;
                     order.Note(next);Win.DwmFlush();
                 }
                 else ActivationFailed++;
-            }finally{CleanUp();finishing=false;}
+            }finally{CleanUp(coverMotion);finishing=false;}
         }
-        void CleanUp(){
+        void CleanUp(bool coverMotion=false){
             live=easing=false;guard.Stop();frameId++;
             if(esc){Win.UnregisterHotKey(owner,CancelKey);esc=false;}
-            surface.End();current=0;returningEdge=false;
+            if(coverMotion)surface.Settle();else surface.End();
+            current=0;returningEdge=false;
         }
         public void CancelNow(bool resetDevice=false){
             if(Busy)Cancelled++;
             bool wait=gesture.Tracking && !resetDevice;
             CleanUp();gesture.Abort(wait);dropPending=false;
         }
-        public void Dispose(){CancelNow();transfer.Dispose();surface.Dispose();guard.Dispose();}
+        public void Dispose(){CancelNow();order.Desktop.Restore(null);transfer.Dispose();surface.Dispose();guard.Dispose();}
     }
 }

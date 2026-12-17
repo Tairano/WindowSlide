@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("WindowSlide")]
 [assembly: System.Reflection.AssemblyDescription("Three-finger, touch-controlled window switching")]
-[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
 [assembly: System.Reflection.AssemblyProduct("WindowSlide")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 namespace WindowSlide
@@ -26,7 +26,7 @@ namespace WindowSlide
         readonly ContextMenuStrip menu;
         readonly Icon icon;
         readonly ToolStripMenuItem[] levels=new ToolStripMenuItem[3];
-        readonly string project=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,".."));
+        readonly string project=ApprovedStartup.ProjectFolder();
         readonly Counters counters=new Counters();
         readonly Func<int,int> metric;
         readonly string startLink=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"WindowSlide.lnk");
@@ -62,18 +62,27 @@ namespace WindowSlide
                 levels[i]=entry;distance.DropDownItems.Add(entry);
             }
             menu.Items.Add(new ToolStripSeparator());
-            var admin=new ToolStripMenuItem("启动时申请管理员权限"){Checked=Mode.RequestAdmin,CheckOnClick=true};
+            bool approved=ApprovedStartup.Installed;
+            var admin=new ToolStripMenuItem(approved?"启动时使用已授权的管理员副本":"启动时申请管理员权限"){
+                Checked=approved?ApprovedStartup.Enabled:Mode.RequestAdmin,CheckOnClick=true
+            };
             admin.Click+=delegate{
-                if(!Mode.Save("RequestAdmin",admin.Checked?1:0)){
-                    admin.Checked=Mode.RequestAdmin;
+                if(!Mode.Save(approved?ApprovedStartup.Preference:"RequestAdmin",admin.Checked?1:0)){
+                    admin.Checked=approved?ApprovedStartup.Enabled:Mode.RequestAdmin;
                     MessageBox.Show("无法保存权限选项。","WindowSlide");
                 }
             };
-            admin.ToolTipText="下次启动时生效。拒绝 Windows 授权会保留普通模式。";
+            admin.ToolTipText=approved?"下次启动时生效。取消选择后以普通权限运行。":"下次启动时生效。拒绝 Windows 授权会保留普通模式。";
             menu.Items.Add(admin);
-            var login=new ToolStripMenuItem("登录时启动"){Checked=File.Exists(startLink)};
+            var login=new ToolStripMenuItem(Win.Elevated?"管理登录启动项…":"登录时启动"){Checked=File.Exists(startLink)};
             login.Click+=delegate{
                 try{
+                    // Never copy or delete user-controlled shortcuts with elevated privileges.
+                    if(Win.Elevated){
+                        var explorer=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe");
+                        Process.Start(new ProcessStartInfo(explorer,"shell:startup"){UseShellExecute=false,WorkingDirectory=Environment.SystemDirectory});
+                        return;
+                    }
                     if(File.Exists(startLink)){
                         if(!File.Exists(programLink) || Convert.ToBase64String(File.ReadAllBytes(startLink))!=Convert.ToBase64String(File.ReadAllBytes(programLink)))throw new IOException("启动快捷方式已被修改，请在 Windows 启动应用中管理。");
                         File.Delete(startLink);
@@ -112,11 +121,12 @@ namespace WindowSlide
                 MessageBox.Show("没有保存偏好设置，本次运行仍然生效。","WindowSlide");
         }
         void ShowInfo(){
-            MessageBox.Show("三指左右翻页。叠在同一底窗上的小窗可一起切换。\n停住可预览，往回拖或按 Esc 取消。到达两端时轻微回弹。\n\n"
+            MessageBox.Show("三指左右翻页。桌面在最左侧，桌面上的小窗跟随它。\n停住可预览，往回拖或按 Esc 取消。到达两端时轻微回弹。\n\n"
                 +"触摸板数量  "+pad.Count+"     三指采样  "+pad.Metric(5)
                 +"\n最近页码  "+controller.Position+" / "+controller.PageCount+"     到边回弹  "+controller.EdgeReturns
                 +"\n参与窗口  "+controller.WindowCount+"     本页窗口  "+controller.Members
                 +"\n叠放恢复  "+controller.RestoredStacks+"     未完整恢复  "+controller.StackFailures
+                +"\n返回桌面  "+controller.DesktopVisits+"     暂时收起的窗口  "+controller.Parked
                 +"\n跟手预览  "+controller.Started+"     退回  "+controller.Cancelled
                 +"\n已切换  "+controller.Committed+"     快捷键回退  "+controller.Fallbacks
                 +"\n从小窗切出  "+controller.WindowedSwitches+"     跳过的受限窗口  "+controller.Skipped
@@ -128,7 +138,7 @@ namespace WindowSlide
         }
         int Query(int i){
             switch(i){
-                case 0:return 150;case 1:return pad.Count;case 6:return controller.Started;case 7:return controller.Committed;
+                case 0:return 160;case 1:return pad.Count;case 6:return controller.Started;case 7:return controller.Committed;
                 case 8:return controller.Cancelled;case 10:return controller.ActivationFailed;case 11:return controller.Fallbacks;
                 case 12:return controller.Busy?1:0;case 13:return controller.Faults;case 14:return controller.Rejected;
                 case 15:return controller.Empty;case 16:return controller.Reversals;case 17:return (leftRegistered?1:0)+(rightRegistered?1:0);
@@ -141,6 +151,9 @@ namespace WindowSlide
                 case 30:return controller.WindowCount;case 31:return controller.Members;
                 case 32:return controller.RestoredStacks;case 33:return controller.StackFailures;
                 case 34:return controller.ExcludedMinimized;
+                case 35:return controller.DesktopVisits;case 36:return controller.DesktopRestores;
+                case 37:return controller.DesktopFailures;case 38:return controller.Parked;
+                case 39:return ApprovedStartup.ProtectedCopy?1:0;
                 default:return pad.Metric(i);
             }
         }
@@ -203,8 +216,11 @@ namespace WindowSlide
                 return 0;
             }
             if(stop)return 0;
-            if(!Win.Elevated && Array.IndexOf(args,"--approved")<0 && Array.IndexOf(args,"--standard")<0 &&
-               (Mode.RequestAdmin || Array.IndexOf(args,"--admin")>=0) && Mode.StartApprovedInstance())return 0;
+            if(!Win.Elevated && Array.IndexOf(args,"--approved")<0 && Array.IndexOf(args,"--standard")<0){
+                bool explicitAdmin=Array.IndexOf(args,"--admin")>=0;
+                if(!explicitAdmin && ApprovedStartup.TryLaunch())return 0;
+                if((explicitAdmin || (Mode.RequestAdmin && !ApprovedStartup.Enabled)) && Mode.StartApprovedInstance())return 0;
+            }
             bool created;
             Mutex instance;
             try{instance=new Mutex(true,@"Local\WindowSlide.ThreeFinger.1",out created);}

@@ -10,17 +10,17 @@ try {
         & $compiler /nologo /target:winexe /optimize+ /codepage:65001 /platform:x64 /win32icon:WindowSlide.ico /out:bin\WindowSlide.exe src\*.cs
         if($LASTEXITCODE -ne 0){throw 'WindowSlide build failed'}
     }
-    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\Checks.exe tests\Checks.cs tests\PageChecks.cs src\Touchpad.cs src\Windows.cs src\Surface.cs src\Gesture.cs src\Stacking.cs
+    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\Checks.exe tests\Checks.cs tests\PageChecks.cs tests\DesktopChecks.cs src\Touchpad.cs src\Windows.cs src\DesktopPage.cs src\Transfer.cs src\Surface.cs src\Gesture.cs src\Stacking.cs
     if($LASTEXITCODE -ne 0){throw 'Test build failed'}
     & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\Probe.exe tests\Probe.cs src\Touchpad.cs
     if($LASTEXITCODE -ne 0){throw 'Probe build failed'}
-    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\FocusCheck.exe tests\FocusCheck.cs src\Windows.cs src\Stacking.cs src\Transfer.cs
+    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\FocusCheck.exe tests\FocusCheck.cs src\Windows.cs src\DesktopPage.cs src\Stacking.cs src\Transfer.cs
     if($LASTEXITCODE -ne 0){throw 'Activation test build failed'}
-    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\FocusLab.exe tests\FocusLab.cs src\Windows.cs src\Transfer.cs
+    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\FocusLab.exe tests\FocusLab.cs src\Windows.cs src\DesktopPage.cs src\Transfer.cs
     if($LASTEXITCODE -ne 0){throw 'Cross-process focus test build failed'}
-    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\Inspect.exe tests\Inspect.cs src\Windows.cs
+    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /out:bin\Inspect.exe tests\Inspect.cs src\Windows.cs src\DesktopPage.cs src\Transfer.cs
     if($LASTEXITCODE -ne 0){throw 'Window inspection build failed'}
-    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /unsafe /out:bin\Align.exe tests\Align.cs src\Windows.cs src\Surface.cs
+    & $compiler /nologo /target:exe /optimize+ /codepage:65001 /platform:x64 /unsafe /out:bin\Align.exe tests\Align.cs src\Windows.cs src\DesktopPage.cs src\Transfer.cs src\Surface.cs
     if($LASTEXITCODE -ne 0){throw 'Alignment check build failed'}
     if(!$TestsOnly){Get-Item -LiteralPath "$root\bin\WindowSlide.exe" | Select-Object FullName,Length,LastWriteTime}
 } finally {Pop-Location}
