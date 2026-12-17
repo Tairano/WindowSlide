@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("WindowSlide")]
 [assembly: System.Reflection.AssemblyDescription("Three-finger, touch-controlled window switching")]
-[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.1.0")]
 [assembly: System.Reflection.AssemblyProduct("WindowSlide")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 namespace WindowSlide
@@ -138,7 +138,7 @@ namespace WindowSlide
         }
         int Query(int i){
             switch(i){
-                case 0:return 160;case 1:return pad.Count;case 6:return controller.Started;case 7:return controller.Committed;
+                case 0:return 161;case 1:return pad.Count;case 6:return controller.Started;case 7:return controller.Committed;
                 case 8:return controller.Cancelled;case 10:return controller.ActivationFailed;case 11:return controller.Fallbacks;
                 case 12:return controller.Busy?1:0;case 13:return controller.Faults;case 14:return controller.Rejected;
                 case 15:return controller.Empty;case 16:return controller.Reversals;case 17:return (leftRegistered?1:0)+(rightRegistered?1:0);
@@ -154,6 +154,8 @@ namespace WindowSlide
                 case 35:return controller.DesktopVisits;case 36:return controller.DesktopRestores;
                 case 37:return controller.DesktopFailures;case 38:return controller.Parked;
                 case 39:return ApprovedStartup.ProtectedCopy?1:0;
+                case 40:return controller.PaintRetries;case 41:return controller.PaintTimeouts;
+                case 42:return controller.CopyFailures;
                 default:return pad.Metric(i);
             }
         }

@@ -46,7 +46,7 @@ namespace WindowSlide
     // never reads this page, and no message filter or privilege is relaxed.
     internal sealed class Counters:IDisposable
     {
-        readonly int[] values=new int[40];
+        readonly int[] values=new int[43];
         MemoryMappedFile page;
         MemoryMappedViewAccessor view;
         public Counters(){

@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Diagnostics;
+using System.Threading.Tasks;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace WindowSlide
 {
-    // DWM clips and displays live window surfaces. No screenshots or pixel buffers of user windows.
+    // DWM clips and displays live window surfaces during a gesture.
     internal sealed class Layer:IDisposable
     {
         IntPtr handle;
@@ -97,7 +99,14 @@ namespace WindowSlide
         int side,space;
         const int TransparentLayer=0x00080020; // WS_EX_LAYERED | WS_EX_TRANSPARENT
         [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd,uint color,byte opacity,uint flags);
-        readonly Timer settle=new Timer{Interval=245};
+        const int NativeMotion=245, MaxCover=700;
+        readonly Timer settle=new Timer();
+        readonly Stopwatch waiting=new Stopwatch();
+        Task<bool> paint;
+        IntPtr restoring,focus;
+        uint owner;
+        static int sampling;
+        public int PaintRetries,PaintTimeouts,CopyFailures;
         Rectangle view;
         public IntPtr Target{get;private set;}
         public int LastOffset{get;private set;}
@@ -109,7 +118,7 @@ namespace WindowSlide
             return clamped*limit/(limit+Math.Abs(clamped));
         }
         public Surface(){
-            settle.Tick+=delegate{End();};
+            settle.Tick+=delegate{ReleaseIfReady();};
             FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;
             AutoScaleMode=AutoScaleMode.None;Text="WindowSlide Transition";
             BackColor=Color.FromArgb(9,12,28);
@@ -171,17 +180,27 @@ namespace WindowSlide
         // A new swipe replaces it immediately. System animation settings stay intact.
         [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
         [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h,IntPtr dc);
+        [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr h,int x,int y);
         [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dest,int x,int y,int w,int h,IntPtr source,int sx,int sy,uint operation);
-        bool holding;
+        bool holding,checkPaint;
         // A minimized application may briefly repaint in white during restore.
-        // Keep the already composed last frame in this window's drawing surface.
-        // No buffers are retained in the application, and nothing is written to disk.
+        // Keep the already composed last frame on the overlay until the app repaints.
         public bool HoldFinalFrame(){
+            if(CopyFinalFrame())return true;
+            Win.DwmFlush();
+            if(CopyFinalFrame())return true;
+            CopyFailures++;return false;
+        }
+        static bool NearWhite(uint rgb){return (rgb&0xf8f8f8)==0xf8f8f8;}
+        bool CopyFinalFrame(){
             if(!Visible || other==null || Math.Abs(DisplayedProgress)<1 || Bounds!=order.Area)return false;
             IntPtr dc=GetDC(Handle),screen=GetDC(IntPtr.Zero);
             try{
                 if(dc==IntPtr.Zero || screen==IntPtr.Zero)return false;
                 if(!BitBlt(dc,0,0,view.Width,view.Height,screen,order.Area.Left,order.Area.Top,0x40CC0020))return false;
+                // When the preview itself is white, that is already the expected result.
+                checkPaint=!NearWhite(GetPixel(dc,16,16)) || !NearWhite(GetPixel(dc,68,42))
+                    || !NearWhite(GetPixel(dc,36,112));
             }finally{
                 if(dc!=IntPtr.Zero)ReleaseDC(Handle,dc);
                 if(screen!=IntPtr.Zero)ReleaseDC(IntPtr.Zero,screen);
@@ -191,12 +210,57 @@ namespace WindowSlide
             Win.DwmFlush();
             return true;
         }
+        // A thumbnail can go white after activation even when IsIconic is false.
+        // Check a small client tile in memory, only for a pending handoff. Never
+        // block gestures waiting on another process or queue up capture work.
+        [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
+        static bool FreshPaint(IntPtr h,uint pid){
+            try{
+                uint actual,affinity;
+                if(Win.GetWindowThreadProcessId(h,out actual)==0 || actual!=pid ||
+                    !Win.IsWindowVisible(h) || Win.IsIconic(h) || Win.Cloaked(h) ||
+                    !Win.GetWindowDisplayAffinity(h,out affinity) || affinity!=0)return true;
+                using(var tile=new Bitmap(96,144)){
+                    using(var g=Graphics.FromImage(tile)){
+                        var dc=g.GetHdc();
+                        try{if(!PrintWindow(h,dc,3))return true;} // client area, including composited content
+                        finally{g.ReleaseHdc(dc);}
+                    }
+                    int white=0;
+                    for(int y=8;y<144;y+=16)for(int x=8;x<96;x+=16){
+                        var c=tile.GetPixel(x,y);
+                        if(c.R>=248 && c.G>=248 && c.B>=248)white++;
+                    }
+                    return white<52; // Retry only for an almost completely blank tile.
+                }
+            }catch(Exception){return true;}
+            finally{System.Threading.Interlocked.Exchange(ref sampling,0);}
+        }
         public void Settle(){
             if(!Visible || current==null || other==null){End();return;}
-            settle.Start();
+            focus=Win.GetForegroundWindow();
+            if(checkPaint){
+                var page=order.Layers(Target);
+                restoring=page[page.Count-1];
+                Win.GetWindowThreadProcessId(restoring,out owner);
+            }
+            waiting.Restart();settle.Interval=NativeMotion;settle.Start();
+        }
+        void ReleaseIfReady(){
+            if(!checkPaint || focus!=Win.GetForegroundWindow() || !Win.IsWindow(restoring)){End();return;}
+            if(waiting.ElapsedMilliseconds>=MaxCover){PaintTimeouts++;End();return;}
+            if(paint!=null){
+                if(!paint.IsCompleted)return;
+                if(paint.Status!=TaskStatus.RanToCompletion || paint.Result){End();return;}
+                PaintRetries++;
+            }
+            if(System.Threading.Interlocked.CompareExchange(ref sampling,1,0)!=0){End();return;}
+            IntPtr h=restoring;uint pid=owner;
+            paint=Task.Run(()=>FreshPaint(h,pid));
+            settle.Interval=32;
         }
         public void End(){
-            settle.Stop();
+            settle.Stop();waiting.Reset();paint=null;checkPaint=false;restoring=focus=IntPtr.Zero;owner=0;
             if(Visible)Hide();
             if(holding){holding=false;Invalidate();}
             if(current!=null)current.Dispose();if(other!=null)other.Dispose();

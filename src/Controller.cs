@@ -22,6 +22,9 @@ namespace WindowSlide
         public int DesktopVisits{get{return order.Desktop.Visits;}}
         public int DesktopRestores{get{return order.Desktop.Restores;}}
         public int DesktopFailures{get{return order.Desktop.Failures;}}
+        public int PaintRetries{get{return surface.PaintRetries;}}
+        public int PaintTimeouts{get{return surface.PaintTimeouts;}}
+        public int CopyFailures{get{return surface.CopyFailures;}}
         public int Parked{get{return order.Desktop.Count;}}
         public int EdgeReturns;
         readonly Timer guard=new Timer{Interval=180};
@@ -133,12 +136,19 @@ namespace WindowSlide
                 // Nothing has changed on the desktop until this point. Do all
                 // native window transitions behind the fully drawn final frame.
                 bool switched;
-                bool restoring=order.Desktop.Count>0 || Win.IsIconic(next);
+                // A covered compositor window may redraw on activation as well
+                // as on restore. Cover the return from a floating window too.
+                var background=page[page.Count-1];
+                bool restoring=order.Desktop.Count>0 || Win.IsIconic(background)
+                    || (order.Windowed && (Win.GetWindowLong(background,-20)&0x00200000)!=0);
                 if(toDesktop){
                     switched=order.Desktop.Enter(order,transfer,next);
                 }else{
                     if(!order.HasFocus()){Cancelled++;return;}
-                    if(restoring)surface.HoldFinalFrame();
+                    if(restoring){
+                        surface.HoldFinalFrame();
+                        if(!order.HasFocus()){Cancelled++;return;}
+                    }
                     if(order.Desktop.Count>0)order.Desktop.Restore(order.Monitor);
                     if(!Stacking.Ready(page)){Cancelled++;return;}
                     IntPtr currentFront=Win.GetForegroundWindow();

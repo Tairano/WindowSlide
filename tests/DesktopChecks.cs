@@ -80,10 +80,37 @@ static partial class Checks
             Verify(surface.HoldFinalFrame(),"keep the last composited frame over native restore");
             restored.BackColor=Color.White;restored.Update();surface.Settle();Wait(3);
             Verify(Colors(r,color,color),"a deliberately white application repaint does not flash through");
-            surface.End();
+            timer.Restart();
+            while(timer.ElapsedMilliseconds<320)Wait(1);
+            Verify(surface.Visible && surface.PaintRetries>0 && Colors(r,color,color),"a delayed white repaint stays covered past the old fixed delay");
+            restored.BackColor=color;restored.Update();
+            while(surface.Visible && timer.ElapsedMilliseconds<900)Wait(1);
+            Verify(!surface.Visible && surface.PaintTimeouts==0 && surface.CopyFailures==0,"the guard releases as soon as the real paint returns");
+            restored.BackColor=Color.White;restored.Update();Wait(2);
             Verify(surface.Prepare(duo,1) && surface.MoveTo(1),"the next preview uses live thumbnails");
             Wait(3);
             Verify(Colors(r,Color.White,Color.White),"the old frame is released on the next swipe");
+            int retries=surface.PaintRetries;
+            Verify(surface.HoldFinalFrame(),"hold an intentionally white page");
+            surface.Settle();timer.Restart();
+            while(surface.Visible && timer.ElapsedMilliseconds<850)Wait(1);
+            Verify(!surface.Visible && surface.PaintRetries==retries && surface.PaintTimeouts==0,"a legitimate white page does not delay handoff");
+
+            restored.BackColor=color;restored.Update();
+            Verify(surface.Prepare(duo,1) && surface.MoveTo(1),"prepare a preview for rapid swipes");Wait(3);
+            Verify(surface.HoldFinalFrame(),"hold preview while content reloads");
+            restored.BackColor=Color.White;restored.Update();surface.Settle();timer.Restart();
+            while(timer.ElapsedMilliseconds<330)Wait(1);
+            Verify(surface.Visible && surface.Prepare(duo,1) && surface.MoveTo(.5),"a new gesture can interrupt waiting for paint");
+            timer.Restart();while(timer.ElapsedMilliseconds<440)Wait(1);
+            Verify(surface.Visible && surface.DisplayedProgress==.5,"an old paint check cannot dismiss the new gesture");
+            surface.End();
+            restored.BackColor=color;restored.Update();
+            Verify(surface.Prepare(duo,1) && surface.MoveTo(1),"prepare a permanently blank application");Wait(3);
+            Verify(surface.HoldFinalFrame(),"hold a final frame before testing timeout");
+            restored.BackColor=Color.White;restored.Update();surface.Settle();timer.Restart();
+            while(surface.Visible && timer.ElapsedMilliseconds<1050)Wait(1);
+            Verify(!surface.Visible && surface.PaintTimeouts==1,"an unresponsive application cannot strand the overlay");
         }
     }
 }

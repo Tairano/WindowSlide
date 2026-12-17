@@ -17,7 +17,7 @@ $names='Version','Pads','Reports','Frames','TwoOrMore','Three','Started','Switch
 $names+='WindowedStarts','WindowedSwitches','Skipped','Elevated','EnteredAdmin','ExitedAdmin'
 $names+='Position','PageCount','EdgeReturns','FocusRetries','FocusRecovered'
 $names+='WindowCount','PageMembers','RestoredStacks','StackFailures','ExcludedMinimized'
-$names+='DesktopVisits','DesktopRestores','DesktopFailures','Parked','ProtectedCopy'
+$names+='DesktopVisits','DesktopRestores','DesktopFailures','Parked','ProtectedCopy','PaintRetries','PaintTimeouts','CopyFailures'
 $info=[ordered]@{Running=$true}
 if(!('WindowSlideReadOnly' -as [type])){
 Add-Type -TypeDefinition @'
