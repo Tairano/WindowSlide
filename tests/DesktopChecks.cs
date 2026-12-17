@@ -20,9 +20,9 @@ static partial class Checks
         Verify(o.Plan(desktop,empty,none,ListOf(a),desktop) && o.Position==1 && o.Previous==IntPtr.Zero && o.Next==a,"desktop with no foreground application has a way back");
         Verify(o.Plan(a,ListOf(a,b),two,empty,desktop) && o.Previous==desktop && o.Next==b && o.Count==3,"a new full size page is added at the right");
         Verify(o.Plan(b,ListOf(b,a),two,empty,desktop) && o.Previous==a && o.Next==IntPtr.Zero && o.Position==3,"right edge is stable when the foreground changes");
-        Verify(o.Plan(a,ListOf(a,q,x,b),two,empty,desktop) && o.Count==3 && Same(o.Layers(o.Next),q,x,b),"a stack keeps its own full-size background");
-        Verify(o.Plan(q,ListOf(q,x,b,a),two,empty,desktop) && o.Position==3 && o.Members==3 && o.Previous==a,"small windows on an app page have no extra stops");
-        Verify(o.Plan(a,ListOf(a),one,empty,newer) && o.Previous==newer && o.Count==2 && !o.Known(desktop),"Explorer restart replaces the desktop handle");
+        Verify(o.Plan(a,ListOf(a,q,x,b),two,empty,desktop) && o.Count==3 && Same(o.Layers(o.Next),b) && Same(o.Layers(desktop),q,x,desktop),"floats between two full windows belong only to Explorer");
+        Verify(o.Plan(q,ListOf(q,x,b,a),two,empty,desktop) && o.Position==1 && o.Members==2 && o.Next==a,"opening a float above a full page switches to the desktop");
+        Verify(o.Plan(a,ListOf(a),one,empty,newer) && o.Previous==newer && o.Count==2 && !o.IsDesktopPage(desktop),"Explorer restart replaces the desktop handle");
         Verify(!o.Plan(newer,empty,none,empty,newer) && o.Count==1 && o.Members==0 && o.Windows==0,"empty desktop with no application has no spurious neighbor");
         var grouped=new WindowOrder();
         Verify(grouped.Plan(a,ListOf(a,q,x),one,empty,desktop) && grouped.Count==2 && grouped.Previous==desktop && grouped.Next==IntPtr.Zero && Same(grouped.Layers(grouped.Previous),q,x,desktop),"ordinary windows behind the last large window belong to the desktop");
@@ -33,7 +33,7 @@ static partial class Checks
         Verify(grouped.Plan(desktop,ListOf(x,q),none,ListOf(a),desktop) && grouped.Next==a && grouped.Members==2 && Same(grouped.Layers(desktop),x,q,desktop),"clicking a desktop icon still permits the return swipe");
         Verify(!grouped.Plan(x,ListOf(x,q),none,empty,desktop) && grouped.Count==1 && grouped.Members==2,"a desktop with only floating windows has no extra empty stop");
         var floating=new WindowOrder();
-        Verify(floating.Plan(q,ListOf(q,a,x),one,empty,desktop) && floating.Previous==desktop && Same(floating.Layers(q),q,a) && Same(floating.Layers(desktop),q,x,desktop),"a floating window on top of a full window remains visible on the desktop");
+        Verify(floating.Plan(q,ListOf(q,a,x),one,empty,desktop) && floating.Previous==IntPtr.Zero && floating.Next==a && Same(floating.Layers(q),q,x,desktop) && Same(floating.Layers(a),a),"a floating window appears on the desktop exactly once");
         Verify(floating.Windows==3 && !floating.IsBase(q) && floating.IsBase(a) && !floating.IsBase(x),"only the full background can be minimized");
         floating.Note(desktop);
         Verify(floating.Position==1 && floating.Members==2,"desktop shows both floating windows without extra stops");
@@ -111,6 +111,22 @@ static partial class Checks
             restored.BackColor=Color.White;restored.Update();surface.Settle();timer.Restart();
             while(surface.Visible && timer.ElapsedMilliseconds<1050)Wait(1);
             Verify(!surface.Visible && surface.PaintTimeouts==1,"an unresponsive application cannot strand the overlay");
+
+            restored.BackColor=color;restored.Update();
+            int warm=surface.PreviewHits;
+            var pause=System.Diagnostics.Stopwatch.StartNew();
+            while(pause.ElapsedMilliseconds<5100){Application.DoEvents();System.Threading.Thread.Sleep(15);}
+            Verify(surface.Prepare(duo,1) && surface.AfterIdle && surface.PreviewHits==warm+2,
+                "an idle switch reuses both full previews and requests paint protection");
+            Verify(surface.MoveTo(1),"compose the target after an idle period");Wait(3);
+            Verify(surface.HoldFinalFrame(),"hold a full-to-full switch before delayed repaint");
+            restored.BackColor=Color.White;restored.Update();
+            surface.Settle();timer.Restart();
+            while(timer.ElapsedMilliseconds<360)Wait(1);
+            Verify(surface.Visible && Colors(r,color,color),"idle repaint does not expose a white frame");
+            restored.BackColor=color;restored.Update();
+            while(surface.Visible && timer.ElapsedMilliseconds<1000)Wait(1);
+            Verify(!surface.Visible && surface.PaintTimeouts==1 && surface.CopyFailures==0,"idle repaint completes without another timeout");
         }
     }
 }

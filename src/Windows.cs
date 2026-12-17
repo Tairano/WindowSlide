@@ -132,7 +132,8 @@ namespace WindowSlide
             if(h==IntPtr.Zero || !IsWindowVisible(h) || !IsWindowEnabled(h) || Cloaked(h))return false;
             int ex=GetWindowLong(h,-20);
             if((ex&0x08000080)!=0)return false; // NOACTIVATE or TOOLWINDOW
-            if(GetWindow(h,4)!=IntPtr.Zero && (ex&0x00040000)==0)return false;
+            var owner=GetWindow(h,4);
+            if(owner!=IntPtr.Zero && ((ex&0x00040000)==0 || IsWindowVisible(owner)))return false;
             uint id;GetWindowThreadProcessId(h,out id);
             if(!allowSelf && id==GetCurrentProcessId())return false;
             string cls=ClassOf(h);
@@ -152,39 +153,36 @@ namespace WindowSlide
         }
     }
 
-    // A page is identified by the full-size window underneath its ordinary windows.
-    // Page order is independent of Z order. The latter is used only inside a page.
+    // Only Explorer has layers. Every other page is exactly one full-size HWND.
+    // Keep page order across changes in foreground and Z order.
     internal sealed class WindowOrder
     {
         readonly List<IntPtr> order=new List<IntPtr>();
-        readonly Dictionary<IntPtr,IntPtr> home=new Dictionary<IntPtr,IntPtr>();
-        readonly Dictionary<IntPtr,List<IntPtr>> pages=new Dictionary<IntPtr,List<IntPtr>>();
-        readonly List<IntPtr> visible=new List<IntPtr>();
         readonly List<IntPtr> desktopLayers=new List<IntPtr>();
         readonly HashSet<IntPtr> parked=new HashSet<IntPtr>();
         public readonly List<IntPtr> Stack=new List<IntPtr>();
         public IntPtr Origin,Next,Previous;
         public Rectangle Area;
-        public int Skipped { get; private set; }
-        public bool Windowed { get; private set; }
-        public bool ElevatedOrigin { get; private set; }
+        public int Skipped {get;private set;}
+        public bool Windowed {get;private set;}
+        public bool ElevatedOrigin {get;private set;}
         public bool AllowSelf=false;
         public int Position {get;private set;}
         public int Count {get{return order.Count;}}
-        public int Windows {get{return home.Count-(Shell==IntPtr.Zero?0:1);}}
-        public int Members {get{return Position<1 || Position>Count?0:order[Position-1]==Shell?desktopLayers.Count-1:pages[order[Position-1]].Count;}}
-        internal IList<IntPtr> PageAt(int position){var key=order[position-1];return (key==Shell?desktopLayers:pages[key]).AsReadOnly();}
-        public int FullScreenPages {get;private set;}
+        public int FullScreenPages {get{return Count-(Shell==IntPtr.Zero?0:1);}}
+        public int Windows {get{return FullScreenPages+Math.Max(0,desktopLayers.Count-1);}}
+        public int Members {get{return Position<1?0:order[Position-1]==Shell?desktopLayers.Count-1:1;}}
         public int ExcludedMinimized {get;private set;}
-
         public readonly DesktopPage Desktop=new DesktopPage();
         public IntPtr Shell {get;private set;}
         public string Monitor {get;private set;}
-        public bool IsDesktopPage(IntPtr h){
-            IntPtr root;
-            return Shell!=IntPtr.Zero && (h==Shell || (home.TryGetValue(h,out root) && root==Shell));
+        public bool IsDesktopPage(IntPtr h){return desktopLayers.Contains(h);}
+        public bool IsBase(IntPtr h){return h!=Shell && order.Contains(h);}
+        public bool WasParked(IntPtr h){return parked.Contains(h);}
+        internal IList<IntPtr> PageAt(int position){return Layers(order[position-1]);}
+        public IList<IntPtr> Layers(IntPtr h){
+            return IsDesktopPage(h)?(IList<IntPtr>)desktopLayers.AsReadOnly():new[]{h};
         }
-        public bool IsBase(IntPtr h){return pages.ContainsKey(h) && h!=Shell;}
         public bool HasFocus(){
             var fg=Win.GetForegroundWindow();
             return Origin==Shell && Shell!=IntPtr.Zero?Win.ShellFocus(fg,Shell):fg==Origin;
@@ -228,101 +226,38 @@ namespace WindowSlide
                 if(!Stack.Contains(front))return false;
                 Stack.Remove(front);Stack.Insert(0,front);
             }
-            Windowed=!onShell && !bases.Contains(front);
             return Plan(front,Stack,bases,minimized,desktop,retained);
         }
         internal bool Plan(IntPtr front,List<IntPtr> stack,HashSet<IntPtr> roots,List<IntPtr> minimized,IntPtr desktop,HashSet<IntPtr> retained=null){
-            var z=new List<IntPtr>(stack);
-            var bases=new HashSet<IntPtr>(roots);
             Shell=desktop;
-            desktopLayers.Clear();parked.Clear();
-            if(retained!=null)parked.UnionWith(retained);
-            if(Shell!=IntPtr.Zero){
-                // The shell is the final background in the Z order but always
-                // the first page. A page may consist of just the desktop icons.
-                // The desktop exposes every unminimized small window. Members
-                // of an app page keep their association for the reverse swipe.
-                foreach(var h in stack)if(!roots.Contains(h))desktopLayers.Add(h);
-                desktopLayers.Add(Shell);
-                z.Add(Shell);bases.Add(Shell);
-                order.Remove(Shell);order.Insert(0,Shell);
-            }
-            if(retained!=null)Desktop.Append(Monitor,z,bases,retained);
-            return Group(front,z,bases,minimized);
-        }
-
-        // Input is front-to-back. A small window on the currently visible page
-        // follows its actual background. Covered windows remember their previous
-        // page so that raising a different page never moves them to that page.
-        internal bool Group(IntPtr front,List<IntPtr> stack,HashSet<IntPtr> roots,List<IntPtr> minimized){
-            if(stack.Count==0 || !stack.Contains(front))return false;
-            var bases=new List<IntPtr>();
-            foreach(var h in stack)if(roots.Contains(h))bases.Add(h);
-            FullScreenPages=bases.Count+minimized.Count-(Shell==IntPtr.Zero?0:1);
-            // With only floating windows there is one desktop group, not a page per app.
-            bool desk=bases.Count==0;
-            bool onDesktop=Shell!=IntPtr.Zero && (front==Shell || bases[0]==Shell);
-            if(desk){
-                IntPtr baseWindow=stack[stack.Count-1];
-                foreach(var existing in order)if(stack.Contains(existing)){baseWindow=existing;break;}
-                bases.Add(baseWindow);
-            }
-            var live=new HashSet<IntPtr>(bases);
-            int limit=desk?stack.Count-1:stack.IndexOf(bases[0]);
-            visible.Clear();
-            for(int i=0;i<=limit;i++)visible.Add(stack[i]);
-            var owner=new Dictionary<IntPtr,IntPtr>();
-            IntPtr below=bases[bases.Count-1];
-            for(int i=stack.Count-1;i>=0;i--){
-                IntPtr h=stack[i],old;
-                if(!desk && roots.Contains(h))below=h;
-                if(desk)owner[h]=bases[0];
-                else if(roots.Contains(h))owner[h]=h;
-                else if(home.TryGetValue(h,out old) && live.Contains(old) && (i>limit || (onDesktop && parked.Contains(old))))owner[h]=old;
-                else owner[h]=below;
-            }
-            foreach(var h in minimized)if(h!=IntPtr.Zero && !live.Contains(h))bases.Add(h);
-            order.RemoveAll(delegate(IntPtr h){return !bases.Contains(h);});
-            foreach(var h in bases)if(!order.Contains(h))order.Add(h);
-            pages.Clear();home.Clear();
-            foreach(var h in order)pages[h]=new List<IntPtr>();
+            desktopLayers.Clear();
+            parked.Clear();
+            var full=new List<IntPtr>();
             foreach(var h in stack){
-                var root=owner[h];home[h]=root;
-                if(desk || h!=root)pages[root].Add(h);
+                if(roots.Contains(h))full.Add(h);
+                else if(Shell!=IntPtr.Zero)desktopLayers.Add(h);
             }
-            // Keep each background behind the windows that belong to it.
-            foreach(var h in order){
-                if(!desk || !live.Contains(h))pages[h].Add(h);
-                home[h]=h;
-            }
+            if(retained!=null)Desktop.Append(Monitor,full,parked,retained);
+            full.AddRange(minimized);
+            if(Shell!=IntPtr.Zero)desktopLayers.Add(Shell);
+
+            // Remove stale pages before appending new ones. Explorer may restart.
+            order.RemoveAll(delegate(IntPtr h){return !full.Contains(h);});
+            if(Shell!=IntPtr.Zero)order.Insert(0,Shell);
+            foreach(var h in full)if(!order.Contains(h))order.Add(h);
+
             Origin=front;
-            int index=order.IndexOf(onDesktop?Shell:home[front]);
-            Position=index+1;
-            Previous=index>0?Destination(order[index-1]):IntPtr.Zero;
-            Next=index>=0 && index+1<order.Count?Destination(order[index+1]):IntPtr.Zero;
-            return index>=0 && order.Count>=2;
+            Windowed=front!=Shell && IsDesktopPage(front);
+            Note(front);
+            Previous=Position>1?order[Position-2]:IntPtr.Zero;
+            Next=Position>0 && Position<Count?order[Position]:IntPtr.Zero;
+            return Position>0 && Count>=2;
         }
-        // A floating window can be the current foreground on the desktop and
-        // the top layer of a parked page. Use a distinct handle for navigation.
-        IntPtr Destination(IntPtr key){
-            if(key==Shell || parked.Contains(key))return key;
-            return pages[key][0];
-        }
-        public bool WasParked(IntPtr h){return parked.Contains(h);}
         internal bool Arrange(IntPtr front,List<IntPtr> opened){
-            return Group(front,opened,new HashSet<IntPtr>(opened),new List<IntPtr>());
+            return Plan(front,opened,new HashSet<IntPtr>(opened),new List<IntPtr>(),IntPtr.Zero);
         }
-        public IList<IntPtr> Layers(IntPtr selected){
-            if(selected==Shell && Shell!=IntPtr.Zero)return desktopLayers;
-            if(selected==Origin && visible.Count>0)return visible;
-            IntPtr key;
-            if(home.TryGetValue(selected,out key))return pages[key];
-            return new IntPtr[]{selected};
-        }
-        public bool Known(IntPtr h){return home.ContainsKey(h);}
         public void Note(IntPtr foreground){
-            IntPtr key;
-            if(home.TryGetValue(foreground,out key))Position=order.IndexOf(key)+1;
+            Position=order.IndexOf(IsDesktopPage(foreground)?Shell:foreground)+1;
         }
     }
 }

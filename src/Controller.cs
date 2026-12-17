@@ -17,7 +17,11 @@ namespace WindowSlide
         public int WindowCount{get{return order.Windows;}}
         public int Members{get{return order.Members;}}
         public int ExcludedMinimized{get{return order.ExcludedMinimized;}}
-        public int RestoredStacks,StackFailures;
+        public int AutoDesktop;
+        public int PreviewHits{get{return surface.PreviewHits;}}
+        public int CachedPreviews{get{return surface.CachedPreviews;}}
+        public int IdleCovers;
+        public Action Settled{set{surface.Settled=value;}}
         public void Prime(){if(!Busy)order.Collect();}
         public int DesktopVisits{get{return order.Desktop.Visits;}}
         public int DesktopRestores{get{return order.Desktop.Restores;}}
@@ -40,7 +44,7 @@ namespace WindowSlide
         bool enabled=true;
         public bool Enabled{
             get{return enabled;}
-            set{enabled=value;if(!enabled)order.Desktop.Restore(null);}
+            set{enabled=value;if(!enabled){surface.ClearCache();order.Desktop.Restore(null);}}
         }
         public double Travel {get{return gesture.Travel;}set{gesture.Travel=value;}}
         public bool Invert;
@@ -55,6 +59,22 @@ namespace WindowSlide
                 if(!Busy){guard.Stop();return;}
                 if(!StillValid())CancelNow();
             };
+        }
+        // A taskbar click or Alt+Tab can raise an ordinary app above a full
+        // window. Keep focus on the app and uncover its one real desktop.
+        public void ForegroundChanged(IntPtr front){
+            if(!Enabled || Busy || front!=Win.GetForegroundWindow() || Win.IsIconic(front)
+                || Win.Topmost(front) || !Win.IsApp(front,false) || !Win.CanSwitchTo(front))return;
+            if(Win.ClassOf(front)=="#32770" || !order.Collect() || !order.Windowed
+                || order.Origin!=front || !order.Stack.Exists(order.IsBase))return;
+            bool covered=surface.CoverDesktop(order);
+            bool done=false;
+            try{
+                done=order.Desktop.Enter(order,transfer,order.Shell);
+                if(done)AutoDesktop++;
+            }finally{
+                if(covered && done)surface.Settle();else surface.End();
+            }
         }
         bool StillValid(){
             return order.HasFocus() && Win.IsWindowVisible(order.Origin)
@@ -128,38 +148,31 @@ namespace WindowSlide
             try{
                 if(!StillValid() || goal==0){Cancelled++;return;}
                 var next=surface.Target;
-                var page=order.Layers(next);
-                var focus=page[0];
-                bool toDesktop=order.IsDesktopPage(next);
+                bool toDesktop=next==order.Shell;
+                var focus=toDesktop?order.Layers(next)[0]:next;
                 if(!surface.MoveTo(goal)){Rejected++;return;}
                 Win.DwmFlush();
                 // Nothing has changed on the desktop until this point. Do all
                 // native window transitions behind the fully drawn final frame.
                 bool switched;
-                // A covered compositor window may redraw on activation as well
-                // as on restore. Cover the return from a floating window too.
-                var background=page[page.Count-1];
-                bool restoring=order.Desktop.Count>0 || Win.IsIconic(background)
-                    || (order.Windowed && (Win.GetWindowLong(background,-20)&0x00200000)!=0);
+                // After a quiet period even an unminimized app can repaint on activation.
+                bool restoring=!toDesktop && (order.Desktop.Count>0 || Win.IsIconic(next)
+                    || surface.AfterIdle || (order.Windowed && (Win.GetWindowLong(next,-20)&0x00200000)!=0));
                 if(toDesktop){
                     switched=order.Desktop.Enter(order,transfer,next);
                 }else{
-                    if(!order.HasFocus()){Cancelled++;return;}
+                    if(!order.HasFocus() || !Win.IsApp(next,false)
+                        || (!order.WasParked(next) && !Win.IsPageBase(next,order.Area))){Cancelled++;return;}
                     if(restoring){
-                        surface.HoldFinalFrame();
+                        if(surface.HoldFinalFrame() && surface.AfterIdle)IdleCovers++;
                         if(!order.HasFocus()){Cancelled++;return;}
                     }
                     if(order.Desktop.Count>0)order.Desktop.Restore(order.Monitor);
-                    if(!Stacking.Ready(page)){Cancelled++;return;}
                     IntPtr currentFront=Win.GetForegroundWindow();
                     switched=currentFront==focus || ((order.HasFocus() || order.WasParked(currentFront))
                         && transfer.Commit(currentFront,focus));
                 }
                 if(switched){
-                    if(!toDesktop && page.Count>1){
-                        if(Stacking.Restore(order,page))RestoredStacks++;
-                        else StackFailures++;
-                    }
                     coverMotion=toDesktop || restoring;
                     Committed++;
                     if(order.Windowed)WindowedSwitches++;

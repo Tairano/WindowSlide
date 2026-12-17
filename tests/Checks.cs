@@ -151,9 +151,51 @@ static partial class Checks
             Verify(!v.Visible && Win.GetForegroundWindow()==main.Handle,"edge drag cannot change focus");
         }
     }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint GetGuiResources(IntPtr process,uint type);
+    // Exercise the registration lifecycle without ever showing an overlay or
+    // changing focus. Use two real, eligible windows from the same display.
+    static void CacheTest(){
+        var actual=new WindowOrder();actual.Collect();
+        var pair=ListOf();
+        for(int i=1;i<=actual.Count;i++){
+            var page=actual.PageAt(i);
+            if(page.Count==1 && actual.IsBase(page[0]))pair.Add(page[0]);
+        }
+        if(pair.Count<2)throw new Exception("Keep two full windows available for --cache");
+        var o=new WindowOrder{Area=actual.Area};
+        o.Arrange(pair[0],ListOf(pair[0],pair[1]));
+        using(var v=new Surface())
+        using(var p=Process.GetCurrentProcess()){
+            for(int pass=0;pass<4;pass++){
+                bool clear=pass==1;
+                int n=pass==0?32:200;
+                int start=v.PreviewHits;
+                long ticks=0;
+                for(int i=0;i<n;i++){
+                    if(clear)v.ClearCache();
+                    var t=Stopwatch.GetTimestamp();
+                    if(!v.Prepare(o,1) || v.Visible)throw new Exception("Hidden preview failed");
+                    ticks+=Stopwatch.GetTimestamp()-t;
+                    v.End();
+                    if(v.CachedPreviews!=2)throw new Exception("Cache capacity");
+                    if(i%10==9){Application.DoEvents();Win.DwmFlush();}
+                }
+                int hits=v.PreviewHits-start;
+                if(pass>0 && hits!=(clear?0:n*2))throw new Exception("Unexpected number of cache hits");
+                GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();
+                p.Refresh();
+                Console.WriteLine("pass={0} count={1} clear={2} hits={3} averagePrep={4:F3}ms private={5:F2}MiB WS={6:F2}MiB GDI={7} USER={8}",
+                    pass,n,clear,hits,1000.0*ticks/n/Stopwatch.Frequency,p.PrivateMemorySize64/1048576.0,
+                    p.WorkingSet64/1048576.0,GetGuiResources(p.Handle,0),GetGuiResources(p.Handle,1));
+            }
+            v.ClearCache();
+            Verify(!v.Visible && v.CachedPreviews==0,"all cached DWM registrations released");
+        }
+    }
     [STAThread] static int Main(string[] args){
         Win.SetProcessDpiAwarenessContext(new IntPtr(-4));Application.EnableVisualStyles();
-        try{Logic();PageLogic();DesktopLogic();if(Array.IndexOf(args,"--live")>=0){Live();PageLive();DesktopLive();}Console.WriteLine("Passed: "+ok);return 0;}
+        try{Logic();PageLogic();DesktopLogic();if(Array.IndexOf(args,"--cache")>=0)CacheTest();if(Array.IndexOf(args,"--live")>=0){Live();PageLive();DesktopLive();}Console.WriteLine("Passed: "+ok);return 0;}
         catch(Exception e){Console.WriteLine("FAILED: "+e.Message);return 1;}
     }
 }

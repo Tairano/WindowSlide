@@ -15,10 +15,23 @@ namespace WindowSlide
         Rectangle mapped;
         Win.PixelSize size;
         bool visible;
-        public bool Full;
+        public IntPtr Source{get;private set;}
+        uint pid;
+        public bool Matches(IntPtr window){
+            uint current;
+            return window==Source && Win.GetWindowThreadProcessId(window,out current)!=0 && current==pid;
+        }
+        public bool Hide(){
+            if(!visible)return handle!=IntPtr.Zero;
+            var off=new Win.ThumbProps{Flags=8,Visible=0};
+            if(Win.DwmUpdateThumbnailProperties(handle,ref off)!=0)return false;
+            visible=false;return true;
+        }
         internal bool Bind(IntPtr parent,IntPtr window,Rectangle region,Rectangle saved)
         {
-            if(Win.DwmRegisterThumbnail(parent,window,out handle)!=0)return false;
+            Source=window;
+            if(Win.GetWindowThreadProcessId(window,out pid)==0)return false;
+            if(handle==IntPtr.Zero && Win.DwmRegisterThumbnail(parent,window,out handle)!=0)return false;
             if(Win.DwmQueryThumbnailSourceSize(handle,out size)!=0 || size.W<=1 || size.H<=1){Dispose();return false;}
             Win.Rect outer;
             if(!Win.GetWindowRect(window,out outer)){Dispose();return false;}
@@ -38,7 +51,6 @@ namespace WindowSlide
                 mapped=new Rectangle(r.X-region.Left,r.Y-region.Top,r.Width,r.Height);
             }
             if(mapped.Width<=0 || mapped.Height<=0){Dispose();return false;}
-            Full=mapped.Contains(new Rectangle(0,0,region.Width,region.Height));
             return true;
         }
         public bool Place(int dx,Rectangle view,int pageWidth)
@@ -46,12 +58,7 @@ namespace WindowSlide
             if(handle==IntPtr.Zero)return false;
             Rectangle dest=mapped;dest.Offset(dx,0);
             var cropped=Rectangle.Intersect(Rectangle.Intersect(dest,view),new Rectangle(dx,0,pageWidth,view.Height));
-            if(cropped.Width<1 || cropped.Height<1){
-                if(!visible)return true;
-                visible=false;
-                var off=new Win.ThumbProps{Flags=8,Visible=0};
-                return Win.DwmUpdateThumbnailProperties(handle,ref off)==0;
-            }
+            if(cropped.Width<1 || cropped.Height<1)return Hide();
             int left=(int)Math.Round((cropped.Left-dest.Left)*(double)size.W/dest.Width);
             int top=(int)Math.Round((cropped.Top-dest.Top)*(double)size.H/dest.Height);
             int right=(int)Math.Round((cropped.Right-dest.Left)*(double)size.W/dest.Width);
@@ -67,19 +74,59 @@ namespace WindowSlide
         }
     }
 
+    // Keep at most two hidden DWM registrations, never a screenshot or a
+    // desktop group. The OS owns the live pixels. Re-query geometry on reuse.
+    internal sealed class PreviewCache
+    {
+        readonly List<Layer> idle=new List<Layer>(2);
+        public int Hits;
+        public int Count{get{return idle.Count;}}
+        public void Trim(WindowOrder order){
+            for(int i=idle.Count-1;i>=0;i--){
+                var layer=idle[i];
+                if(order.IsBase(layer.Source) && layer.Matches(layer.Source))continue;
+                layer.Dispose();idle.RemoveAt(i);
+            }
+        }
+        public Layer Take(IntPtr h){
+            int i=idle.FindIndex(layer=>layer.Matches(h));
+            if(i<0)return null;
+            var result=idle[i];idle.RemoveAt(i);return result;
+        }
+        public void Return(Layer layer){
+            if(!layer.Hide()){layer.Dispose();return;}
+            if(idle.Count==2){idle[0].Dispose();idle.RemoveAt(0);}
+            idle.Add(layer);
+        }
+        public void Clear(){
+            foreach(var layer in idle)layer.Dispose();
+            idle.Clear();
+        }
+    }
+
     internal sealed class Scene : IDisposable
     {
         readonly List<Layer> layers=new List<Layer>();
+        readonly PreviewCache cache;
         bool desktop;
+        public Scene(PreviewCache previews){cache=previews;}
         public bool Setup(IntPtr host, IntPtr selected, WindowOrder order)
         {
             var stack=order.Layers(selected);
             var area=order.Area;
             // DWM thumbnails registered last are on top.
             for(int i=stack.Count-1;i>=0;i--){
-                Layer layer=new Layer();
-                if(layer.Bind(host,stack[i],area,order.Desktop.SavedBounds(stack[i])))layers.Add(layer);
-                else if(stack[i]==order.Shell && order.Shell!=IntPtr.Zero)desktop=true;
+                var h=stack[i];
+                var saved=order.Desktop.SavedBounds(h);
+                Layer layer=cache==null?null:cache.Take(h);
+                if(layer!=null){
+                    if(layer.Bind(host,h,area,saved)){cache.Hits++;layers.Add(layer);continue;}
+                    layer.Dispose();
+                }
+                layer=new Layer();
+                if(layer.Bind(host,h,area,saved)){layers.Add(layer);continue;}
+                layer.Dispose();
+                if(h==order.Shell && h!=IntPtr.Zero)desktop=true;
                 else {Dispose();return false;}
             }
             return layers.Count>0 || desktop;
@@ -89,12 +136,23 @@ namespace WindowSlide
             foreach(var layer in layers)if(!layer.Place(offset,view,view.Width))return false;
             return layers.Count>0 || desktop;
         }
-        public void Dispose(){foreach(var layer in layers)layer.Dispose();layers.Clear();desktop=false;}
+        public void Dispose(){
+            foreach(var layer in layers){
+                if(cache==null)layer.Dispose();else cache.Return(layer);
+            }
+            layers.Clear();desktop=false;
+        }
     }
 
     internal sealed class Surface : Form
     {
         Scene current,other;
+        readonly PreviewCache cache=new PreviewCache();
+        readonly Stopwatch idle=new Stopwatch();
+        public bool AfterIdle{get;private set;}
+        public int PreviewHits{get{return cache.Hits;}}
+        public int CachedPreviews{get{return cache.Count;}}
+        public void ClearCache(){cache.Clear();}
         WindowOrder order;
         int side,space;
         const int TransparentLayer=0x00080020; // WS_EX_LAYERED | WS_EX_TRANSPARENT
@@ -117,8 +175,9 @@ namespace WindowSlide
             const double limit=.05;
             return clamped*limit/(limit+Math.Abs(clamped));
         }
+        public Action Settled{get;set;}
         public Surface(){
-            settle.Tick+=delegate{ReleaseIfReady();};
+            settle.Tick+=delegate{ReleaseIfReady();if(!Visible && Settled!=null)Settled();};
             FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;
             AutoScaleMode=AutoScaleMode.None;Text="WindowSlide Transition";
             BackColor=Color.FromArgb(9,12,28);
@@ -145,16 +204,34 @@ namespace WindowSlide
             if(other!=null)other.Dispose();
             other=null;side=direction;Target=target;
             if(target==IntPtr.Zero)return true;
-            other=new Scene();
+            other=new Scene(order.IsBase(target)?cache:null);
             return other.Setup(Handle,target,order);
         }
-        public bool Prepare(WindowOrder group,int direction){
+        void Begin(WindowOrder group){
             End();
             order=group;
+            cache.Trim(group);
+            AfterIdle=!idle.IsRunning || idle.ElapsedMilliseconds>=5000;
             var r=group.Area;
             Bounds=r;view=new Rectangle(0,0,r.Width,r.Height);
             space=Math.Max(12,(int)(Win.GetDpiForWindow(Handle)*.13));
-            current=new Scene();
+            current=new Scene(group.IsBase(group.Origin)?cache:null);
+        }
+        void ShowOverlay(){
+            Show();
+            var r=order.Area;
+            Win.SetWindowPos(Handle,new IntPtr(-1),r.Left,r.Top,r.Width,r.Height,0x0010|0x0040);
+            Update();
+        }
+        public bool CoverDesktop(WindowOrder group){
+            Begin(group);
+            Target=group.Shell;
+            if(!current.Setup(Handle,Target,group) || !current.Draw(0,view)){End();return false;}
+            ShowOverlay();Win.DwmFlush();
+            return true;
+        }
+        public bool Prepare(WindowOrder group,int direction){
+            Begin(group);
             if(!current.Setup(Handle,order.Origin,order) || !Other(direction)){End();return false;}
             if(!MoveTo(0)){End();return false;}
             return true;
@@ -167,12 +244,7 @@ namespace WindowSlide
             LastOffset=(int)Math.Round(-DisplayedProgress*span);
             if(!current.Draw(LastOffset,view))return false;
             if(other!=null && !other.Draw(LastOffset+side*span,view))return false;
-            if(!Visible && Math.Abs(LastOffset)>1){
-                Show();
-                var r=order.Area;
-                Win.SetWindowPos(Handle,new IntPtr(-1),r.Left,r.Top,r.Width,r.Height,0x0010|0x0040);
-                Update();
-            }
+            if(!Visible && Math.Abs(LastOffset)>1)ShowOverlay();
             return true;
         }
         // DWM can continue a native minimize/restore animation after IsIconic
@@ -237,11 +309,10 @@ namespace WindowSlide
             finally{System.Threading.Interlocked.Exchange(ref sampling,0);}
         }
         public void Settle(){
-            if(!Visible || current==null || other==null){End();return;}
+            if(!Visible || current==null){End();return;}
             focus=Win.GetForegroundWindow();
             if(checkPaint){
-                var page=order.Layers(Target);
-                restoring=page[page.Count-1];
+                restoring=Target;
                 Win.GetWindowThreadProcessId(restoring,out owner);
             }
             waiting.Restart();settle.Interval=NativeMotion;settle.Start();
@@ -261,11 +332,11 @@ namespace WindowSlide
         }
         public void End(){
             settle.Stop();waiting.Reset();paint=null;checkPaint=false;restoring=focus=IntPtr.Zero;owner=0;
-            if(Visible)Hide();
+            if(Visible){Hide();idle.Restart();}
             if(holding){holding=false;Invalidate();}
             if(current!=null)current.Dispose();if(other!=null)other.Dispose();
             current=other=null;order=null;Target=IntPtr.Zero;LastOffset=0;DisplayedProgress=0;
         }
-        protected override void Dispose(bool disposing){if(disposing){End();settle.Dispose();}base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing){End();ClearCache();settle.Dispose();}base.Dispose(disposing);}
     }
 }

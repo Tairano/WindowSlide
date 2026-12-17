@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("WindowSlide")]
 [assembly: System.Reflection.AssemblyDescription("Three-finger, touch-controlled window switching")]
-[assembly: System.Reflection.AssemblyVersion("1.6.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
 [assembly: System.Reflection.AssemblyProduct("WindowSlide")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 namespace WindowSlide
@@ -21,6 +21,7 @@ namespace WindowSlide
         const int Hotkey=0x0312;
         readonly Touchpad pad=new Touchpad();
         readonly Controller controller;
+        readonly Foreground foreground;
         readonly Action<Touchpad.Frame> callback;
         readonly NotifyIcon tray;
         readonly ContextMenuStrip menu;
@@ -38,6 +39,7 @@ namespace WindowSlide
             controller=new Controller(Handle);
             callback=controller.Input;
             metric=Query;
+            controller.Settled=delegate{if(!closed)counters.Update(metric);};
             pad.Refresh();
             if(!Touchpad.Register(Handle))throw new InvalidOperationException("无法订阅精密触摸板输入。");
             leftRegistered=Win.RegisterHotKey(Handle,LeftKey,0x4007,0x78);
@@ -45,6 +47,12 @@ namespace WindowSlide
             if(!leftRegistered || !rightRegistered)throw new InvalidOperationException("Ctrl+Shift+Alt+F9/F10 已被另一程序占用。");
             LoadPrefs();
             controller.Prime();
+            foreground=new Foreground(delegate(IntPtr front){
+                if(closed)return;
+                try{controller.ForegroundChanged(front);}
+                catch(Exception){controller.Faults++;controller.CancelNow();}
+                counters.Update(metric);
+            });
             menu=new ContextMenuStrip();
             menu.ShowImageMargin=false;menu.ShowCheckMargin=true;
             var title=new ToolStripMenuItem(Win.Elevated?"WindowSlide   ·   管理员模式":"WindowSlide   ·   普通模式"){Enabled=false};
@@ -121,11 +129,11 @@ namespace WindowSlide
                 MessageBox.Show("没有保存偏好设置，本次运行仍然生效。","WindowSlide");
         }
         void ShowInfo(){
-            MessageBox.Show("三指左右翻页。桌面在最左侧，桌面上的小窗跟随它。\n停住可预览，往回拖或按 Esc 取消。到达两端时轻微回弹。\n\n"
+            MessageBox.Show("三指左右翻页。大窗独占一页，小窗只在最左侧桌面。\n停住可预览，往回拖或按 Esc 取消。到达两端时轻微回弹。\n\n"
                 +"触摸板数量  "+pad.Count+"     三指采样  "+pad.Metric(5)
                 +"\n最近页码  "+controller.Position+" / "+controller.PageCount+"     到边回弹  "+controller.EdgeReturns
                 +"\n参与窗口  "+controller.WindowCount+"     本页窗口  "+controller.Members
-                +"\n叠放恢复  "+controller.RestoredStacks+"     未完整恢复  "+controller.StackFailures
+                +"\n小窗返回桌面  "+controller.AutoDesktop+"     复用预览  "+controller.PreviewHits
                 +"\n返回桌面  "+controller.DesktopVisits+"     暂时收起的窗口  "+controller.Parked
                 +"\n跟手预览  "+controller.Started+"     退回  "+controller.Cancelled
                 +"\n已切换  "+controller.Committed+"     快捷键回退  "+controller.Fallbacks
@@ -138,7 +146,7 @@ namespace WindowSlide
         }
         int Query(int i){
             switch(i){
-                case 0:return 161;case 1:return pad.Count;case 6:return controller.Started;case 7:return controller.Committed;
+                case 0:return 170;case 1:return pad.Count;case 6:return controller.Started;case 7:return controller.Committed;
                 case 8:return controller.Cancelled;case 10:return controller.ActivationFailed;case 11:return controller.Fallbacks;
                 case 12:return controller.Busy?1:0;case 13:return controller.Faults;case 14:return controller.Rejected;
                 case 15:return controller.Empty;case 16:return controller.Reversals;case 17:return (leftRegistered?1:0)+(rightRegistered?1:0);
@@ -149,13 +157,14 @@ namespace WindowSlide
                 case 25:return controller.Position;case 26:return controller.PageCount;
                 case 27:return controller.EdgeReturns;case 28:return controller.Retries;case 29:return controller.Recovered;
                 case 30:return controller.WindowCount;case 31:return controller.Members;
-                case 32:return controller.RestoredStacks;case 33:return controller.StackFailures;
+                case 32:return controller.AutoDesktop;case 33:return controller.PreviewHits;
                 case 34:return controller.ExcludedMinimized;
                 case 35:return controller.DesktopVisits;case 36:return controller.DesktopRestores;
                 case 37:return controller.DesktopFailures;case 38:return controller.Parked;
                 case 39:return ApprovedStartup.ProtectedCopy?1:0;
                 case 40:return controller.PaintRetries;case 41:return controller.PaintTimeouts;
                 case 42:return controller.CopyFailures;
+                case 43:return controller.CachedPreviews;case 44:return controller.IdleCovers;
                 default:return pad.Metric(i);
             }
         }
@@ -184,7 +193,7 @@ namespace WindowSlide
         }
         public void Dispose(){
             if(closed)return;closed=true;
-            controller.Dispose();counters.Dispose();
+            foreground.Dispose();controller.Dispose();counters.Dispose();
             Touchpad.Register(IntPtr.Zero);
             Win.UnregisterHotKey(Handle,LeftKey);Win.UnregisterHotKey(Handle,RightKey);
             tray.Visible=false;tray.Dispose();icon.Dispose();menu.Dispose();pad.Dispose();DestroyHandle();

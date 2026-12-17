@@ -16,8 +16,8 @@ if($h -eq [intptr]::Zero){[pscustomobject]@{Running=$false};return}
 $names='Version','Pads','Reports','Frames','TwoOrMore','Three','Started','Switched','Cancelled','DecodeErrors','ActivationFailed','KeyFallbacks','Busy','Faults','Rejected','NoOtherWindow','Reversals','RegisteredKeys','Enabled'
 $names+='WindowedStarts','WindowedSwitches','Skipped','Elevated','EnteredAdmin','ExitedAdmin'
 $names+='Position','PageCount','EdgeReturns','FocusRetries','FocusRecovered'
-$names+='WindowCount','PageMembers','RestoredStacks','StackFailures','ExcludedMinimized'
-$names+='DesktopVisits','DesktopRestores','DesktopFailures','Parked','ProtectedCopy','PaintRetries','PaintTimeouts','CopyFailures'
+$names+='WindowCount','PageMembers','AutoDesktop','PreviewHits','ExcludedMinimized'
+$names+='DesktopVisits','DesktopRestores','DesktopFailures','Parked','ProtectedCopy','PaintRetries','PaintTimeouts','CopyFailures','CachedPreviews','IdleCovers'
 $info=[ordered]@{Running=$true}
 if(!('WindowSlideReadOnly' -as [type])){
 Add-Type -TypeDefinition @'
@@ -41,6 +41,11 @@ public static class WindowSlideReadOnly{
 '@
 }
 $data=[WindowSlideReadOnly]::Read($h,$names.Count)
+if($null -ne $data -and $data[0] -lt 170){
+    $names[32]='RestoredStacks'
+    $names[33]='StackFailures'
+    $names=$names[0..42]
+}
 for($i=0;$i -lt $names.Count;$i++){
     $value=if($null -ne $data){$data[$i]}else{[WindowSlideHealth]::Value($h,$i)}
     if($value -lt 0){$info['StatusAvailable']=$false;break}

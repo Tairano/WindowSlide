@@ -38,10 +38,10 @@ namespace WindowSlide
         }
         // Append parked pages behind the desktop in their former Z order.
         // Already minimized or explicitly reopened windows are never added here.
-        public void Append(string device,List<IntPtr> z,HashSet<IntPtr> roots,HashSet<IntPtr> retained){
+        public void Append(string device,List<IntPtr> full,HashSet<IntPtr> parked,HashSet<IntPtr> retained){
             foreach(var s in saved)if(s.Monitor==device && retained.Contains(s.Handle)){
-                z.Add(s.Handle);
-                roots.Add(s.Handle);
+                full.Add(s.Handle);
+                parked.Add(s.Handle);
             }
         }
         static bool WaitFor(List<Saved> changed,bool minimized){
@@ -87,12 +87,15 @@ namespace WindowSlide
                 if(!order.IsBase(h) || Win.IsIconic(h))continue;
                 uint pid;Win.Rect bounds;
                 if(!Win.IsWindowVisible(h) || !Win.IsWindowEnabled(h) || Win.Topmost(h) || Win.Cloaked(h)
+                   || !Win.IsPageBase(h,order.Area)
                    || !Win.CanSwitchTo(h) || Win.GetWindowThreadProcessId(h,out pid)==0 || !Win.GetWindowRect(h,out bounds))return false;
                 changed.Add(new Saved{Handle=h,Process=pid,Outer=bounds.AsRect(),Monitor=order.Monitor});
             }
             if(!order.HasFocus())return false;
             target=order.Layers(target)[0];
             bool bare=target==order.Shell;
+            if(!bare && (!Win.IsApp(target,order.AllowSelf) || Win.IsIconic(target)
+                || Win.IsPageBase(target,order.Area)))return false;
             bool focused=order.Origin==target || handoff.Commit(order.Origin,target);
             if(!focused && !(bare && (order.HasFocus() || Win.ShellFocus(Win.GetForegroundWindow(),order.Shell))))return false;
             var requested=new List<Saved>();
